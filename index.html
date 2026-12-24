@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0b0f16">
+<title>DAO Studio</title>
+<style>
+:root { color-scheme: dark; --canvas:#0b0f16; --panel:#161b24; --raised:#222935; --line:#262d39; --mint:#52ebc4; --text:#ecf0f5; --muted:#96a6b8; --amber:#ffb85c; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--canvas); color: var(--text); font: 16px/1.4 -apple-system, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+main { max-width: 640px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); display: grid; gap: 12px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 0 4px 4px; }
+h1 { font-size: 26px; margin: 0; letter-spacing: -.02em; }
+h2 { font-size: 16px; margin: 0; }
+p { margin: 0; }
+.muted { color: var(--muted); font-size: 14px; }
+.status { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.status::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.status[data-phase=busy]::before { background: var(--amber); }
+.status[data-phase=on]::before { background: var(--mint); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 16px; display: grid; gap: 8px; min-width: 0; }
+.total { font-size: 60px; line-height: 1; font-weight: 650; letter-spacing: -.03em; }
+.total small { font-size: 26px; color: var(--mint); letter-spacing: 0; }
+.bar { height: 8px; border-radius: 4px; background: var(--raised); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--mint); border-radius: 4px; transition: width .25s; }
+.ports { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.port { gap: 4px; }
+.port b { font-size: 24px; font-weight: 650; }
+.port.live b { color: var(--mint); }
+button { font: inherit; font-weight: 600; min-height: 48px; padding: 10px 18px; border-radius: 13px; border: 1px solid #424d5e; background: var(--raised); color: var(--text); cursor: pointer; }
+button.primary { background: var(--mint); border-color: var(--mint); color: var(--canvas); }
+button:disabled { opacity: .45; }
+button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+canvas { width: 100%; height: 170px; display: block; }
+.notice { border-color: var(--amber); }
+.amber { color: var(--amber); }
+a { color: var(--mint); }
+summary { font-weight: 600; cursor: pointer; min-height: 28px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 10px 0; font-size: 14px; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+#log { margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--muted); display: grid; gap: 4px; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · solo lectura</p></div>
+    <span class="status" id="phase" data-phase="off" role="status">Sin conexión</span>
+  </header>
+
+  <section class="panel notice" id="unsupported" hidden>
+    <h2>Este navegador no tiene Bluetooth web</h2>
+    <p class="muted">En iPhone, instala Bluefy desde la App Store y abre esta misma dirección dentro de Bluefy.</p>
+    <p><a href="https://apps.apple.com/app/id1492822055">Ver Bluefy en la App Store</a></p>
+  </section>
+
+  <section class="panel">
+    <p class="muted">Potencia total</p>
+    <div class="total"><span id="total">—</span> <small>W</small></div>
+    <div class="bar"><i id="bar"></i></div>
+    <p class="muted" id="hint">Capacidad nominal · 150 W</p>
+  </section>
+
+  <section class="ports" id="ports" aria-label="Puertos"></section>
+
+  <button class="primary" id="connect">Conectar cargador</button>
+  <p class="muted" id="message" role="status"></p>
+
+  <section class="panel">
+    <h2>Últimos 60 segundos</h2>
+    <canvas id="chart" role="img" aria-label="Potencia total de los últimos 60 segundos"></canvas>
+  </section>
+
+  <details class="panel">
+    <summary>Detalles y diagnóstico</summary>
+    <dl>
+      <dt>Firmware</dt><dd id="firmware">—</dd>
+      <dt>Recursos</dt><dd id="resources">—</dd>
+      <dt>RGB 2011</dt><dd id="rgb0">—</dd>
+      <dt>RGB 2012</dt><dd id="rgb1">—</dd>
+    </dl>
+    <ul id="log"></ul>
+    <div class="actions">
+      <button id="copy">Copiar diagnóstico</button>
+      <button id="any">Buscar sin filtro de nombre</button>
+    </div>
+  </details>
+</main>
+
+<script id="protocol">
+// Mismo formato que Core/src/lib.rs: enteros uint16 big-endian (mA, mV, centivatios).
+function decode(port, view) {
+  if (!(port >= 1 && port <= 4) || view.byteLength !== 6) return null;
+  return { port, amps: view.getUint16(0) / 1000, volts: view.getUint16(2) / 1000, cw: view.getUint16(4) };
+}
+function notification(view) {
+  if (view.byteLength !== 7) return null;
+  return decode(view.getUint8(0) - 0x0a, new DataView(view.buffer, view.byteOffset + 1, 6));
+}
+/** Total en vatios, solo si se conocen los cuatro puertos. */
+function totalWatts(ports) {
+  return ports.every(Boolean) ? ports.reduce((sum, p) => sum + p.cw, 0) / 100 : null;
+}
+function ascii(view, from = 0) {
+  const bytes = [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)].slice(from);
+  return bytes.length && bytes.every(b => b >= 32 && b < 127) ? String.fromCharCode(...bytes) : null;
+}
+function hex(view) {
+  return [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)]
+    .map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+}
+</script>
+
+<script>
+"use strict";
+// Esta página nunca escribe características: solo lee y se suscribe a 4011.
+const SERVICE = "252062ea-2354-4168-95f8-0a874ac0958e";
+const uuid = id => `0000${id}-0000-1000-8000-00805f9b34fb`;
+const PORTS = ["3011", "3012", "3013", "3014"];
+const DELAYS = [2, 5, 10, 20, 30];
+const $ = id => document.getElementById(id);
+
+let ports = [null, null, null, null];
+let samples = [];
+let events = [];
+let wanted = false;       // el usuario quiere estar conectado
+let ready = false;        // telemetría activa
+let device = null;
+let wake = () => {};      // interrumpe la espera entre reintentos
+let dropped = () => {};   // avisa a la sesión de que se cortó el enlace
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function limit(promise, seconds, what) {
+  let timer;
+  const expired = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`${what}: tiempo agotado`)), seconds * 1000); });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+const clock = t => new Date(t).toLocaleTimeString("es-MX", { hour12: false });
+
+function log(text) {
+  events.unshift({ t: Date.now(), text });
+  events.length = Math.min(events.length, 100);
+  $("log").replaceChildren(...events.slice(0, 20).map(e => {
+    const li = document.createElement("li");
+    li.textContent = `${clock(e.t)}  ${e.text}`;
+    return li;
+  }));
+}
+function phase(kind, label, message = "") {
+  $("phase").dataset.phase = kind;
+  $("phase").textContent = label;
+  $("message").textContent = message;
+  $("connect").textContent = wanted ? (ready ? "Desconectar" : "Cancelar") : "Conectar cargador";
+  $("connect").classList.toggle("primary", !wanted);
+}
+
+PORTS.forEach((_, i) => {
+  const card = document.createElement("article");
+  card.className = "panel port";
+  card.innerHTML = `<span class="muted">Puerto ${i + 1}</span><b></b><span class="muted"></span>`;
+  $("ports").append(card);
+});
+function render() {
+  ports.forEach((p, i) => {
+    const [, watts, detail] = $("ports").children[i].children;
+    watts.textContent = p ? `${(p.cw / 100).toFixed(2)} W` : "— W";
+    detail.textContent = p ? `${p.volts.toFixed(2)} V · ${p.amps.toFixed(2)} A` : "— V · — A";
+    $("ports").children[i].classList.toggle("live", !!p && p.cw > 0);
+  });
+  const total = totalWatts(ports);
+  $("total").textContent = total === null ? "—" : total.toFixed(2);
+  $("bar").style.width = `${Math.min(100, (total ?? 0) / 1.5)}%`;
+  $("hint").textContent = ready && total === null ? "Esperando lecturas de los cuatro puertos." : "Capacidad nominal · 150 W";
+}
+
+function chart() {
+  const canvas = $("chart"), ratio = devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * ratio; canvas.height = h * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  g.font = "12px -apple-system, 'Segoe UI', sans-serif";
+  const now = Date.now();
+  samples = samples.filter(s => now - s.t <= 60000);
+  if (!samples.length) {
+    g.fillStyle = "#96a6b8"; g.textAlign = "center";
+    g.fillText("Sin datos. Conecta el cargador.", w / 2, h / 2);
+    return;
+  }
+  const peak = Math.max(...samples.map(s => s.w));
+  const step = [1, 2, 5, 10, 20, 50].find(s => peak * 1.1 / s <= 4) ?? 50;
+  const top = Math.max(1, Math.ceil(peak * 1.05 / step)) * step;
+  const left = 42, bottom = h - 20;
+  const x = t => left + (w - left - 4) * (1 - (now - t) / 60000);
+  const y = v => bottom - (bottom - 8) * v / top;
+  g.strokeStyle = "#262d39"; g.fillStyle = "#96a6b8"; g.textAlign = "right"; g.textBaseline = "middle";
+  for (let v = 0; v <= top; v += step) {
+    g.beginPath(); g.moveTo(left, y(v)); g.lineTo(w, y(v)); g.stroke();
+    g.fillText(`${v} W`, left - 8, y(v));
+  }
+  g.fillText("ahora", w - 2, h - 6);
+  g.textAlign = "left"; g.fillText("−60 s", left, h - 6);
+  g.strokeStyle = g.fillStyle = "#52ebc4"; g.lineWidth = 2; g.lineJoin = "round";
+  // Un hueco de más de 5 s corta la línea: no se midió, no es cero.
+  let run = [];
+  const flush = () => {
+    if (run.length === 1) { g.beginPath(); g.arc(x(run[0].t), y(run[0].w), 2.5, 0, 7); g.fill(); }
+    else if (run.length) { g.beginPath(); run.forEach(s => g.lineTo(x(s.t), y(s.w))); g.stroke(); }
+    run = [];
+  };
+  for (const s of samples) {
+    if (run.length && s.t - run.at(-1).t > 5000) flush();
+    run.push(s);
+  }
+  flush();
+}
+
+function clearLive() {
+  ready = false;
+  ports = [null, null, null, null];
+  for (const id of ["firmware", "resources", "rgb0", "rgb1"]) $(id).textContent = "—";
+  render();
+}
+
+/** Una conexión completa. Termina solo lanzando un error o al desconectarse. */
+async function session(dev) {
+  const lost = new Promise((_, no) => { dropped = () => no(new Error("Conexión interrumpida")); });
+  lost.catch(() => {});
+  const step = (promise, seconds, what) => Promise.race([limit(promise, seconds, what), lost]);
+  let alive = true, stream = null, onUpdate = null;
+  try {
+    phase("busy", "Conectando", "Conectando…");
+    const server = await step(dev.gatt.connect(), 20, "Conexión");
+    const service = await step(server.getPrimaryService(SERVICE), 15, "Servicio DAO");
+    const find = async id => step(service.getCharacteristic(uuid(id)), 10, `Característica ${id}`);
+    stream = await find("4011");
+    const readers = [];
+    for (const id of PORTS) readers.push(await find(id));
+
+    onUpdate = event => {
+      if (!alive) return;
+      const view = event.target.value, reading = notification(view);
+      if (!reading) return log(`Notificación no reconocida: ${hex(view)}`);
+      ports[reading.port - 1] = reading;
+      render();
+    };
+    stream.addEventListener("characteristicvaluechanged", onUpdate);
+    await step(stream.startNotifications(), 15, "Notificaciones");
+    ready = true;
+    phase("on", "Conectado");
+    log("Servicio DAO confirmado");
+
+    // Las lecturas van de una en una: Web Bluetooth no admite operaciones simultáneas.
+    const readPorts = async () => {
+      for (let i = 0; i < 4; i++) {
+        if (ports[i]) continue;
+        try {
+          const reading = decode(i + 1, await step(readers[i].readValue(), 5, `Lectura ${PORTS[i]}`));
+          // Una notificación recibida entretanto es más nueva.
+          if (reading && !ports[i]) { ports[i] = reading; render(); }
+        } catch (e) {
+          if (!dev.gatt.connected) throw e;
+          log(e.message);
+        }
+      }
+    };
+    const extra = async (id, target, format) => {
+      try {
+        const c = await find(id);
+        $(target).textContent = format(await step(c.readValue(), 5, `Lectura ${id}`)) ?? "—";
+      } catch (e) {
+        if (!dev.gatt.connected) throw e;
+        log(`${id}: ${e.message}`);
+      }
+    };
+    await readPorts();
+    await extra("1010", "firmware", v => ascii(v));
+    await extra("4013", "resources", v => ascii(v, 1));
+    await extra("2011", "rgb0", hex);
+    await extra("2012", "rgb1", hex);
+    for (;;) {
+      await Promise.race([sleep(10000), lost]);
+      await readPorts();
+    }
+  } finally {
+    alive = false;
+    stream?.removeEventListener("characteristicvaluechanged", onUpdate);
+    if (dev.gatt.connected) dev.gatt.disconnect();
+    clearLive();
+  }
+}
+
+async function keepConnected(dev) {
+  let failures = 0;
+  while (wanted && device === dev) {
+    let reached = false, reason = "";
+    try { await session(dev); }
+    catch (e) { reason = e.message || String(e); reached = $("phase").dataset.phase === "on"; }
+    if (!wanted || device !== dev) break;
+    log(reason);
+    failures = reached ? 0 : failures + 1;
+    const wait = DELAYS[Math.min(failures, DELAYS.length - 1)];
+    phase("busy", "Esperando", `${reason} · reintento en ${wait} s`);
+    await Promise.race([sleep(wait * 1000), new Promise(r => { wake = r; })]);
+  }
+}
+
+async function choose(anyName) {
+  try {
+    device = await navigator.bluetooth.requestDevice(anyName
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: [{ namePrefix: "Dao Charger" }, { namePrefix: "DAO Charger" }], optionalServices: [SERVICE] });
+  } catch (e) {
+    log(`Selección: ${e.message || e}`);
+    phase("off", "Sin conexión", e.name === "NotFoundError"
+      ? "No elegiste ningún cargador. Comprueba que esté encendido y que otra app no lo esté usando."
+      : `No se pudo buscar: ${e.message || e}`);
+    return;
+  }
+  const dev = device;
+  dev.ongattserverdisconnected = null;
+  dev.addEventListener("gattserverdisconnected", () => { if (device === dev) dropped(); });
+  wanted = true;
+  keepConnected(dev);
+}
+
+function stop() {
+  wanted = false;
+  device = null;
+  dropped(); wake();
+  phase("off", "Sin conexión");
+}
+
+$("connect").onclick = () => wanted ? stop() : choose(false);
+$("any").onclick = () => { if (wanted) stop(); choose(true); };
+$("copy").onclick = async () => {
+  const text = [`DAO Studio web · ${navigator.userAgent}`,
+    `Firmware ${$("firmware").textContent} · Recursos ${$("resources").textContent}`,
+    `2011: ${$("rgb0").textContent}`, `2012: ${$("rgb1").textContent}`,
+    ...events.map(e => `${new Date(e.t).toISOString()} ${e.text}`)].join("\n");
+  try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copiado"; }
+  catch { $("copy").textContent = "No se pudo copiar"; }
+  setTimeout(() => { $("copy").textContent = "Copiar diagnóstico"; }, 2000);
+};
+
+setInterval(() => {
+  const total = ready ? totalWatts(ports) : null;
+  if (total !== null) samples.push({ t: Date.now(), w: total });
+  chart();
+}, 1000);
+addEventListener("resize", chart);
+// iOS puede suspender la página: al volver se comprueba el enlace de verdad.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" || !wanted) return;
+  if (ready && !device.gatt.connected) dropped(); else if (!ready) wake();
+});
+
+if (!navigator.bluetooth) {
+  $("unsupported").hidden = false;
+  $("connect").disabled = $("any").disabled = true;
+}
+render();
+chart();
+</script>
+</body>
+</html>
