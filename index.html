@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0b0f16">
 <title>DAO Studio</title>
@@ -45,6 +45,14 @@ dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 #log { margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; color: var(--muted); display: grid; gap: 4px; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+input[type=text], select { font: inherit; width: 100%; min-height: 46px; padding: 8px 12px; border-radius: 11px; border: 1px solid #424d5e; background: var(--canvas); color: var(--text); }
+input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px solid var(--mint); outline-offset: 2px; }
+.file { display: grid; place-items: center; min-height: 48px; border-radius: 13px; border: 1px solid #424d5e; background: var(--raised); font-weight: 600; cursor: pointer; }
+.file input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 40px; }
+.check input { width: 22px; height: 22px; accent-color: var(--mint); }
+#screen { height: auto; aspect-ratio: 320 / 172; border-radius: 10px; background: #000; }
+#result { width: 100%; border-radius: 10px; display: block; }
 @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
 </style>
 </head>
@@ -78,13 +86,43 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <canvas id="chart" role="img" aria-label="Potencia total de los últimos 60 segundos"></canvas>
   </section>
 
+  <section class="panel">
+    <h2>Animaciones</h2>
+    <label class="file"><span>Elegir un GIF</span><input type="file" id="gif" accept="image/gif"></label>
+    <p class="muted" id="gifinfo" role="status">Hasta 15 MB y 120 cuadros. No sale de tu iPhone.</p>
+    <div class="panel" id="editor" hidden>
+      <canvas id="screen" width="320" height="172" role="img" aria-label="Vista previa a 320 × 172"></canvas>
+      <label class="check"><input type="checkbox" id="crop">Recortar para llenar la pantalla</label>
+      <label class="muted" for="speed">Velocidad</label>
+      <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+      <button id="convert" class="primary">Convertir a 320 × 172</button>
+      <div id="output" hidden>
+        <img id="result" alt="GIF convertido">
+        <p class="muted">Mantén pulsada la imagen para guardarla, o usa Compartir.</p>
+        <button id="share">Compartir GIF</button>
+      </div>
+    </div>
+    <p class="amber">Envío al cargador: pendiente</p>
+    <p class="muted">Falta descifrar el formato ZKBM y la transferencia. Por ahora, guarda el GIF y envíalo con la app original.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Lectura RGB</h2>
+    <dl>
+      <dt>2011</dt><dd id="rgb0">—</dd>
+      <dt>2012</dt><dd id="rgb1">—</dd>
+    </dl>
+    <label class="muted" for="light">¿Qué luz tiene ahora el cargador?</label>
+    <input type="text" id="light" maxlength="60" placeholder="Ej.: rojo fijo" autocomplete="off">
+    <button id="reread" disabled>Volver a leer RGB</button>
+    <p class="muted">Cada lectura se guarda en el diagnóstico con ese nombre.</p>
+  </section>
+
   <details class="panel">
     <summary>Detalles y diagnóstico</summary>
     <dl>
       <dt>Firmware</dt><dd id="firmware">—</dd>
       <dt>Recursos</dt><dd id="resources">—</dd>
-      <dt>RGB 2011</dt><dd id="rgb0">—</dd>
-      <dt>RGB 2012</dt><dd id="rgb1">—</dd>
     </dl>
     <ul id="log"></ul>
     <div class="actions">
@@ -118,6 +156,179 @@ function hex(view) {
 }
 </script>
 
+<script id="gifcodec">
+/** Recorre un GIF y entrega cada cuadro ya compuesto en RGBA. `each` puede ser asíncrona. */
+async function decodeGif(d, each, { maxFrames = 120, maxSide = 1920 } = {}) {
+  const fail = () => { throw new Error("El archivo no es un GIF válido."); };
+  const u16 = i => d[i] | d[i + 1] << 8;
+  if (d.length < 13 || String.fromCharCode(...d.subarray(0, 4)) !== "GIF8") fail();
+  const width = u16(6), height = u16(8);
+  if (!width || !height) fail();
+  if (width > maxSide || height > maxSide) throw new Error(`Las dimensiones superan ${maxSide} × ${maxSide}.`);
+  let p = 13, globalTable = null, count = 0;
+  const table = flags => { const n = 3 * (2 << (flags & 7)), t = d.subarray(p, p + n); p += n; return t; };
+  if (d[10] & 0x80) globalTable = table(d[10]);
+  const skip = () => { while (p < d.length && d[p]) p += d[p] + 1; p++; };
+  const canvas = new Uint8ClampedArray(width * height * 4);
+  let delay = 0, transparent = -1, disposal = 0;
+  while (p < d.length) {
+    const block = d[p++];
+    if (block === 0x3b) break;
+    if (block === 0x21) {
+      if (d[p++] === 0xf9) {
+        disposal = d[p + 1] >> 2 & 7;
+        delay = u16(p + 2) * 10;
+        transparent = d[p + 1] & 1 ? d[p + 4] : -1;
+      }
+      skip();
+      continue;
+    }
+    if (block !== 0x2c) fail();
+    const x = u16(p), y = u16(p + 2), w = u16(p + 4), h = u16(p + 6), flags = d[p + 8];
+    p += 9;
+    const colors = flags & 0x80 ? table(flags) : globalTable;
+    if (!colors || x + w > width || y + h > height || !w || !h) fail();
+    if (++count > maxFrames) throw new Error(`El límite es de ${maxFrames} cuadros.`);
+    const minimum = d[p++];
+    if (minimum < 1 || minimum > 11) fail();
+    const parts = [];
+    while (p < d.length && d[p]) { parts.push(d.subarray(p + 1, p + 1 + d[p])); p += d[p] + 1; }
+    p++;
+    const pixels = unpack(parts, minimum, w * h);
+    const saved = disposal === 3 ? canvas.slice() : null;
+    const rows = flags & 0x40 ? interlaced(h) : null;
+    for (let i = 0; i < pixels.length; i++) {
+      const c = pixels[i];
+      if (c === transparent || c * 3 + 2 >= colors.length) continue;
+      const row = i / w | 0, o = ((y + (rows ? rows[row] : row)) * width + x + i % w) * 4;
+      canvas[o] = colors[c * 3]; canvas[o + 1] = colors[c * 3 + 1]; canvas[o + 2] = colors[c * 3 + 2]; canvas[o + 3] = 255;
+    }
+    // Sin duración declarada se usan 100 ms, como los navegadores.
+    await each(canvas, delay ? Math.min(30000, Math.max(20, delay)) : 100, width, height);
+    if (saved) canvas.set(saved);
+    else if (disposal === 2) for (let r = y; r < y + h; r++) canvas.fill(0, (r * width + x) * 4, (r * width + x + w) * 4);
+    delay = 0; transparent = -1; disposal = 0;
+  }
+  if (!count) fail();
+  return { width, height, frames: count };
+}
+function interlaced(h) {
+  const rows = [];
+  for (const [from, step] of [[0, 8], [4, 8], [2, 4], [1, 2]]) for (let r = from; r < h; r += step) rows.push(r);
+  return rows;
+}
+function unpack(parts, minimum, total) {
+  const out = new Uint8Array(total), clear = 1 << minimum, end = clear + 1;
+  const prefix = new Uint16Array(4096), suffix = new Uint8Array(4096), stack = new Uint8Array(4097);
+  for (let i = 0; i < clear; i++) suffix[i] = i;
+  let size = minimum + 1, next = end + 1, previous = -1, first = 0, bits = 0, held = 0, n = 0;
+  for (const part of parts) for (const byte of part) {
+    held |= byte << bits; bits += 8;
+    while (bits >= size) {
+      const code = held & (1 << size) - 1;
+      held >>>= size; bits -= size;
+      if (code === end) return out;
+      if (code === clear) { size = minimum + 1; next = end + 1; previous = -1; continue; }
+      if (code > next || (previous < 0 && code >= clear)) throw new Error("El GIF está dañado.");
+      let c = code, depth = 0;
+      if (code === next) { stack[depth++] = first; c = previous; }
+      while (c >= clear) { stack[depth++] = suffix[c]; c = prefix[c]; }
+      first = suffix[c]; stack[depth++] = first;
+      while (depth && n < total) out[n++] = stack[--depth];
+      if (previous >= 0 && next < 4096) {
+        prefix[next] = previous; suffix[next++] = first;
+        if (next === 1 << size && size < 12) size++;
+      }
+      previous = code;
+      if (n >= total) return out;
+    }
+  }
+  return out;
+}
+
+/** Paleta de hasta 256 colores por corte de mediana sobre un histograma de 15 bits. */
+function quantize(rgba) {
+  const counts = new Uint32Array(32768), total = rgba.length / 4;
+  const key = i => (rgba[i] >> 3) << 10 | (rgba[i + 1] >> 3) << 5 | rgba[i + 2] >> 3;
+  for (let i = 0; i < rgba.length; i += 4) counts[key(i)]++;
+  const sums = new Float64Array(32768 * 3);
+  for (let i = 0; i < rgba.length; i += 4) { const k = key(i) * 3; sums[k] += rgba[i]; sums[k + 1] += rgba[i + 1]; sums[k + 2] += rgba[i + 2]; }
+  const measure = keys => {
+    let axis = 0, span = -1, weight = 0;
+    for (const shift of [10, 5, 0]) {
+      let low = 31, high = 0;
+      for (const k of keys) { const v = k >> shift & 31; if (v < low) low = v; if (v > high) high = v; }
+      if (high - low > span) { span = high - low; axis = shift; }
+    }
+    for (const k of keys) weight += counts[k];
+    return { keys, axis, score: keys.length > 1 ? span * Math.sqrt(weight) : -1, weight };
+  };
+  const used = [];
+  for (let k = 0; k < 32768; k++) if (counts[k]) used.push(k);
+  const boxes = [measure(used)];
+  while (boxes.length < 256) {
+    let best = 0;
+    for (let i = 1; i < boxes.length; i++) if (boxes[i].score > boxes[best].score) best = i;
+    const box = boxes[best];
+    if (box.score < 0) break;
+    box.keys.sort((a, b) => (a >> box.axis & 31) - (b >> box.axis & 31));
+    let seen = 0, cut = 0;
+    while (cut < box.keys.length - 1 && (seen += counts[box.keys[cut]]) < box.weight / 2) cut++;
+    cut = Math.min(Math.max(1, cut), box.keys.length - 1);
+    boxes.splice(best, 1, measure(box.keys.slice(0, cut)), measure(box.keys.slice(cut)));
+  }
+  const palette = new Uint8Array(768), lookup = new Uint8Array(32768);
+  boxes.forEach((box, i) => {
+    const sum = [0, 0, 0];
+    for (const k of box.keys) { lookup[k] = i; for (let c = 0; c < 3; c++) sum[c] += sums[k * 3 + c]; }
+    for (let c = 0; c < 3; c++) palette[i * 3 + c] = Math.round(sum[c] / box.weight);
+  });
+  const pixels = new Uint8Array(total);
+  for (let i = 0; i < total; i++) pixels[i] = lookup[key(i * 4)];
+  return { palette, pixels };
+}
+function pack(pixels, out) {
+  const block = [];
+  let size = 9, next = 258, held = 0, bits = 0, codes = new Map();
+  const byte = b => { block.push(b); if (block.length === 255) { out.push(255, ...block); block.length = 0; } };
+  const emit = code => { held |= code << bits; bits += size; while (bits >= 8) { byte(held & 255); held >>>= 8; bits -= 8; } };
+  out.push(8);
+  emit(256);
+  let current = pixels[0];
+  for (let i = 1; i < pixels.length; i++) {
+    const k = current << 8 | pixels[i], known = codes.get(k);
+    if (known !== undefined) { current = known; continue; }
+    emit(current);
+    if (next === 4096) { emit(256); codes = new Map(); size = 9; next = 258; }
+    else { if (next === 1 << size) size++; codes.set(k, next++); }
+    current = pixels[i];
+  }
+  emit(current); emit(257);
+  if (bits) byte(held & 255);
+  if (block.length) out.push(block.length, ...block);
+  out.push(0);
+}
+/** frames: [{ rgba, ms }], todos de width × height. Devuelve un GIF en bucle continuo. */
+async function encodeGif(frames, width, height, pause = async () => {}) {
+  const u16 = n => [n & 255, n >> 8], text = t => [...t].map(c => c.charCodeAt(0));
+  const chunks = [Uint8Array.from([...text("GIF89a"), ...u16(width), ...u16(height), 0x70, 0, 0,
+    0x21, 0xff, 11, ...text("NETSCAPE2.0"), 3, 1, 0, 0, 0])];
+  for (const [i, { rgba, ms }] of frames.entries()) {
+    const { palette, pixels } = quantize(rgba);
+    const out = [0x21, 0xf9, 4, 4, ...u16(Math.max(2, Math.round(ms / 10))), 0, 0,
+      0x2c, 0, 0, 0, 0, ...u16(width), ...u16(height), 0x87, ...palette];
+    pack(pixels, out);
+    chunks.push(Uint8Array.from(out));
+    await pause(i + 1);
+  }
+  chunks.push(Uint8Array.of(0x3b));
+  const all = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.length; }
+  return all;
+}
+</script>
+
 <script>
 "use strict";
 // Esta página nunca escribe características: solo lee y se suscribe a 4011.
@@ -134,6 +345,7 @@ let wanted = false;       // el usuario quiere estar conectado
 let ready = false;        // telemetría activa
 let device = null;
 let wake = () => {};      // interrumpe la espera entre reintentos
+let readRgb = null;       // disponible solo con la sesión activa
 let dropped = () => {};   // avisa a la sesión de que se cortó el enlace
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -224,6 +436,8 @@ function chart() {
 
 function clearLive() {
   ready = false;
+  readRgb = null;
+  $("reread").disabled = true;
   ports = [null, null, null, null];
   for (const id of ["firmware", "resources", "rgb0", "rgb1"]) $(id).textContent = "—";
   render();
@@ -258,6 +472,8 @@ async function session(dev) {
     log("Servicio DAO confirmado");
 
     // Las lecturas van de una en una: Web Bluetooth no admite operaciones simultáneas.
+    let queue = Promise.resolve();
+    const exclusive = job => { const run = queue.then(job); queue = run.catch(() => {}); return run; };
     const readPorts = async () => {
       for (let i = 0; i < 4; i++) {
         if (ports[i]) continue;
@@ -276,6 +492,7 @@ async function session(dev) {
         const c = await find(id);
         $(target).textContent = format(await step(c.readValue(), 5, `Lectura ${id}`)) ?? "—";
       } catch (e) {
+        $(target).textContent = "—";
         if (!dev.gatt.connected) throw e;
         log(`${id}: ${e.message}`);
       }
@@ -283,11 +500,17 @@ async function session(dev) {
     await readPorts();
     await extra("1010", "firmware", v => ascii(v));
     await extra("4013", "resources", v => ascii(v, 1));
-    await extra("2011", "rgb0", hex);
-    await extra("2012", "rgb1", hex);
+    const rgb = async () => {
+      await extra("2011", "rgb0", hex);
+      await extra("2012", "rgb1", hex);
+      log(`RGB [${$("light").value.trim() || "sin nombre"}] 2011: ${$("rgb0").textContent} · 2012: ${$("rgb1").textContent}`);
+    };
+    await rgb();
+    readRgb = () => exclusive(rgb);
+    $("reread").disabled = false;
     for (;;) {
       await Promise.race([sleep(10000), lost]);
-      await readPorts();
+      await exclusive(readPorts);
     }
   } finally {
     alive = false;
@@ -343,11 +566,110 @@ $("any").onclick = () => { if (wanted) stop(); choose(true); };
 $("copy").onclick = async () => {
   const text = [`DAO Studio web · ${navigator.userAgent}`,
     `Firmware ${$("firmware").textContent} · Recursos ${$("resources").textContent}`,
+    `Total: ${$("total").textContent} W`,
+    ...ports.map((p, i) => `Puerto ${i + 1}: ${p ? `${(p.cw / 100).toFixed(2)} W · ${p.volts.toFixed(2)} V · ${p.amps.toFixed(2)} A` : "sin lectura"}`),
     `2011: ${$("rgb0").textContent}`, `2012: ${$("rgb1").textContent}`,
     ...events.map(e => `${new Date(e.t).toISOString()} ${e.text}`)].join("\n");
   try { await navigator.clipboard.writeText(text); $("copy").textContent = "Copiado"; }
   catch { $("copy").textContent = "No se pudo copiar"; }
   setTimeout(() => { $("copy").textContent = "Copiar diagnóstico"; }, 2000);
+};
+
+$("reread").onclick = async () => {
+  if (!readRgb) return;
+  $("reread").disabled = true;
+  try { await readRgb(); } catch (e) { log(`RGB: ${e.message}`); }
+  $("reread").disabled = !readRgb;
+};
+
+// --- Animaciones: todo ocurre en el dispositivo ---
+const W = 320, H = 172;
+let clip = null, clipToken = 0, resultFile = null, resultUrl = "";
+const breathe = () => new Promise(r => setTimeout(r));
+/** Dibuja un cuadro sobre negro a 320 × 172, completo o recortado para llenar. */
+function fitFrame(source, g, crop) {
+  const scale = (crop ? Math.max : Math.min)(W / source.width, H / source.height);
+  const w = source.width * scale, h = source.height * scale;
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.drawImage(source, (W - w) / 2, (H - h) / 2, w, h);
+  return g.getImageData(0, 0, W, H);
+}
+function dropResult() {
+  $("output").hidden = true;
+  $("result").removeAttribute("src");
+  if (resultUrl) URL.revokeObjectURL(resultUrl);
+  resultUrl = ""; resultFile = null;
+}
+$("gif").onchange = async () => {
+  const file = $("gif").files[0];
+  $("gif").value = "";
+  if (!file) return;
+  const token = ++clipToken;
+  clip = null; dropResult(); $("editor").hidden = true;
+  try {
+    if (file.size > 15 * 1024 * 1024) throw new Error("El archivo supera el límite de 15 MB.");
+    const source = document.createElement("canvas"), small = document.createElement("canvas");
+    small.width = W; small.height = H;
+    const g = small.getContext("2d", { willReadFrequently: true });
+    const frames = [];
+    const info = await decodeGif(new Uint8Array(await file.arrayBuffer()), async (rgba, ms, w, h) => {
+      if (token !== clipToken) throw new Error("cancelado");
+      if (!frames.length) { source.width = w; source.height = h; }
+      source.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
+      // Se guardan solo las dos versiones pequeñas, no los cuadros originales.
+      frames.push({ ms, fit: fitFrame(source, g, false), fill: fitFrame(source, g, true) });
+      $("gifinfo").textContent = `Leyendo… ${frames.length} cuadros`;
+      await breathe();
+    });
+    clip = { name: file.name.replace(/\.gif$/i, ""), frames, started: performance.now() };
+    $("gifinfo").textContent = `${file.name} · ${info.width} × ${info.height} · ${info.frames} cuadros · ${Math.ceil(file.size / 1024)} KB`;
+    $("editor").hidden = false;
+    requestAnimationFrame(play);
+  } catch (e) {
+    if (token === clipToken) $("gifinfo").textContent = e.message;
+  }
+};
+function play(now) {
+  if (!clip) return;
+  const { frames } = clip, speed = Number($("speed").value);
+  let t = Math.max(0, now - clip.started) * speed % frames.reduce((n, f) => n + f.ms, 0), i = 0;
+  while (i < frames.length - 1 && t >= frames[i].ms) t -= frames[i++].ms;
+  $("screen").getContext("2d").putImageData($("crop").checked ? frames[i].fill : frames[i].fit, 0, 0);
+  if (!play.waiting) { play.waiting = true; requestAnimationFrame(n => { play.waiting = false; play(n); }); }
+}
+$("crop").onchange = $("speed").onchange = dropResult;
+$("convert").onclick = async () => {
+  const { name, frames } = clip, token = clipToken;
+  const crop = $("crop").checked, speed = Number($("speed").value);
+  dropResult();
+  const controls = [$("convert"), $("crop"), $("speed")];
+  controls.forEach(c => { c.disabled = true; });
+  try {
+    const bytes = await encodeGif(frames.map(f => ({ rgba: (crop ? f.fill : f.fit).data, ms: f.ms / speed })), W, H, async n => {
+      if (token !== clipToken) throw new Error("cancelado");
+      $("convert").textContent = `Convirtiendo ${n} de ${frames.length}`;
+      await breathe();
+    });
+    resultFile = new File([bytes], `${name}-320x172.gif`, { type: "image/gif" });
+    resultUrl = URL.createObjectURL(resultFile);
+    $("result").src = resultUrl;
+    $("share").textContent = "Compartir GIF";
+    $("output").hidden = false;
+  } catch (e) {
+    if (token === clipToken) $("gifinfo").textContent = e.message;
+  }
+  controls.forEach(c => { c.disabled = false; });
+  $("convert").textContent = "Convertir a 320 × 172";
+};
+$("share").onclick = async () => {
+  try {
+    if (navigator.canShare?.({ files: [resultFile] })) return await navigator.share({ files: [resultFile] });
+    const link = document.createElement("a");
+    link.href = resultUrl; link.download = resultFile.name; link.click();
+  } catch (e) {
+    if (e.name !== "AbortError") $("share").textContent = "No se pudo: mantén pulsada la imagen";
+  }
 };
 
 setInterval(() => {
