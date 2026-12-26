@@ -67,12 +67,26 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
 .gallery-card .actions button { flex:1 1 100px; padding:8px; }
 input[type=color] { width:70px; height:40px; border:0; background:transparent; }
 @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+
+.charge-cards { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.charge-card { min-width:0; border:1px solid #424d5e; border-radius:12px; padding:11px; display:grid; gap:5px; }
+.charge-title { overflow-wrap:anywhere; font-size:14px; }
+.charge-w { font-size:24px; color:var(--mint); line-height:1.2; }
+.charge-card .muted { font-size:12px; }
+.charge-stats { display:grid; gap:5px; }
+.charge-stats div { display:flex; justify-content:space-between; align-items:baseline; gap:5px; flex-wrap:wrap; }
+.charge-stats b { font-size:14px; }
+.charge-fields { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.charge-fields label { display:grid; gap:4px; min-width:0; }
+.charge-fields input { min-width:0; width:100%; min-height:44px; border:1px solid #424d5e; border-radius:10px; color:var(--text); background:var(--canvas); padding:8px; font:inherit; }
+.charge-history-row { padding:8px 0; border-top:1px solid var(--line); }
+@media(max-width:365px){.charge-cards{grid-template-columns:1fr;}}
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · Studio v3.2</p></div>
+    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · Studio v3.3</p></div>
     <span class="status" id="phase" data-phase="off" role="status">Sin conexión</span>
   </header>
 
@@ -99,6 +113,26 @@ input[type=color] { width:70px; height:40px; border:0; background:transparent; }
     <canvas id="chart" role="img" aria-label="Potencia total de los últimos 60 segundos"></canvas>
   </section>
 
+  <section class="panel" id="charge-monitor">
+    <h2>Monitor de carga</h2>
+    <p class="muted">Energía medida por puerto. Batería y tiempo restante calculados, no leídos del dispositivo.</p>
+    <div class="charge-cards" id="charge-cards"></div>
+    <label class="muted" for="charge-port">Puerto a configurar</label>
+    <select id="charge-port"><option value="0">Puerto 1</option><option value="1">Puerto 2</option><option value="2">Puerto 3</option><option value="3">Puerto 4</option></select>
+    <label class="muted" for="charge-profile">Perfil de referencia (editable)</label>
+    <select id="charge-profile"><option value="0">Personalizado</option><option value="1">iPhone · 15 Wh</option><option value="2">iPad · 30 Wh</option><option value="3">MacBook · 70 Wh</option><option value="4">Power bank · 74 Wh</option></select>
+    <label class="muted" for="charge-name">Nombre del dispositivo</label><input type="text" id="charge-name" maxlength="60" placeholder="Mi dispositivo">
+    <div class="charge-fields">
+      <label class="muted">Capacidad real (Wh)<input id="charge-capacity" type="number" min="1" max="1000" step="0.1" inputmode="decimal" placeholder="15"></label>
+      <label class="muted">Batería inicial (%)<input id="charge-initial" type="number" min="0" max="99" step="1" inputmode="numeric" placeholder="65"></label>
+      <label class="muted">Eficiencia (%)<input id="charge-efficiency" type="number" min="10" max="100" step="1" inputmode="numeric" value="85"></label>
+      <label class="muted">Consumo propio (W)<input id="charge-load" type="number" min="0" max="150" step="0.1" inputmode="decimal" value="0"></label>
+    </div>
+    <p class="muted">Capacidad aproximada: mAh × voltaje nominal de batería ÷ 1000. Ajusta los valores a tu modelo. La eficiencia inicial de 85% y la ralentización al 80% son supuestos. El consumo de pantalla y apps reduce la carga efectiva.</p>
+    <div class="actions"><button id="charge-start" class="primary" disabled>Iniciar medición</button><button id="charge-stop" disabled>Finalizar</button></div>
+    <p class="muted" id="charge-message" role="status">Conecta el cargador y un dispositivo. Mantén la página en primer plano.</p>
+    <details><summary>Historial local (últimas 20 sesiones)</summary><div id="charge-history"></div></details>
+  </section>
   <section class="panel">
     <h2>Animaciones</h2>
     <h2>Colección One Piece</h2>
@@ -667,6 +701,145 @@ function render() {
   $("hint").textContent = ready && total === null ? "Esperando lecturas de los cuatro puertos." : "Capacidad nominal · 150 W";
 }
 
+// Monitor local: los datos del cargador son potencia entregada, no estado de batería.
+const CHARGE_PROFILES = [
+ {name:"Personalizado",wh:0},{name:"iPhone (ejemplo)",wh:15},{name:"iPad (ejemplo)",wh:30},
+ {name:"MacBook (ejemplo)",wh:70},{name:"Power bank 20 000 mAh (ejemplo)",wh:74}
+];
+const chargeSessions = [null,null,null,null];
+const chargeHistoryKey = "dao.monitor.history.v1";
+const chargeProfilesKey = "dao.monitor.profiles.v1";
+const chargeReadGap = 25000;
+const chargeMinW = 0.1;
+function chargeReadStore(key,fallback){
+ try{const data=JSON.parse(localStorage.getItem(key));return Array.isArray(data)?data:fallback;}catch{return fallback;}
+}
+function chargeSaveStore(key,data){try{localStorage.setItem(key,JSON.stringify(data));return true;}catch{return false;}}
+let chargeHistory=chargeReadStore(chargeHistoryKey,[]).filter(x=>x&&typeof x.name==="string"&&Number.isFinite(x.wh)&&Number.isFinite(x.end)).slice(0,20);
+let chargeConfigs=chargeReadStore(chargeProfilesKey,[]);
+let chargePort=0;
+const chargeRefs=[];
+function chargeConfigValid(c){
+ return !!c&&typeof c.name==="string"&&c.name.trim()&&Number.isFinite(c.capacity)&&c.capacity>=1&&c.capacity<=1000&&Number.isFinite(c.initial)&&c.initial>=0&&c.initial<100&&Number.isFinite(c.efficiency)&&c.efficiency>=0.1&&c.efficiency<=1&&Number.isFinite(c.load)&&c.load>=0&&c.load<=150;
+}
+function chargeNew(c,now){
+ if(!chargeConfigValid(c))throw new Error("Revisa capacidad, porcentaje, eficiencia y consumo.");
+ return {...c,start:now,wh:0,netWh:0,elapsed:0,last:null,points:[],lowSince:null,gap:false};
+}
+function chargeSample(s,watts,now){
+ if(!Number.isFinite(watts)||watts<0||watts>200||!Number.isFinite(now))return;
+ if(!s.last && now-s.start>chargeReadGap)s.gap=true;
+ if(s.last){
+  const dt=now-s.last.t;
+  if(dt<=0)return;
+  if(dt<=chargeReadGap){
+   const avg=(s.last.w+watts)/2;
+   s.wh+=avg*dt/3600000;
+   s.netWh+=(avg*s.efficiency-s.load)*dt/3600000;
+   if(avg>=chargeMinW)s.elapsed+=dt;
+  }else{s.gap=true;s.points=[];s.lowSince=null;}
+ }
+ s.last={t:now,w:watts};
+ if(watts<chargeMinW){if(s.lowSince===null)s.lowSince=now;}else s.lowSince=null;
+ s.points.push({t:now,w:watts});
+ s.points=s.points.filter(p=>now-p.t<=60000);
+}
+function chargeEstimate(s,now){
+ const fresh=s.last&&now-s.last.t<=chargeReadGap;
+ const raw=s.initial+s.netWh/s.capacity*100;
+ const pct=Math.max(0,Math.min(99,raw));
+ if(!fresh||s.gap||s.points.length<2||s.points.at(-1).t-s.points[0].t<10000||s.last.w<chargeMinW)return {pct,minutes:null,raw};
+ // Media temporal de la potencia observada; modelo simplificado para la fase final.
+ let weighted=0,dtSum=0;
+ for(let i=1;i<s.points.length;i++){const a=s.points[i-1],b=s.points[i],dt=b.t-a.t;if(dt>0&&dt<=chargeReadGap){weighted+=(a.w+b.w)/2*dt;dtSum+=dt;}}
+ const net=(dtSum?weighted/dtSum:0)*s.efficiency-s.load;
+ if(net<0.15||raw>=100)return {pct,minutes:null,raw};
+ const bulk=Math.max(0,80-pct)/100*s.capacity;
+ const tail=(100-Math.max(80,pct))/100*s.capacity;
+ const minutes=60*(bulk/net+tail/(net*(pct<80?0.5:0.7)));
+ return {pct,minutes:Number.isFinite(minutes)&&minutes<=48*60?minutes:null,raw};
+}
+function chargeDuration(ms){
+ const m=Math.floor(Math.max(0,ms)/60000);return m>=60?Math.floor(m/60)+" h "+m%60+" min":m+" min";
+}
+function chargeHistoryRender(){
+ const root=$("charge-history");root.replaceChildren();
+ if(!chargeHistory.length){root.textContent="Sin sesiones guardadas.";return;}
+ for(const item of chargeHistory){
+  const row=document.createElement("div");row.className="charge-history-row";
+  const name=document.createElement("b");name.textContent=item.name+" · Puerto "+(item.port+1);
+  const meta=document.createElement("p");meta.className="muted";meta.textContent=new Date(item.end).toLocaleString("es-MX")+" · "+item.wh.toFixed(2)+" Wh · "+chargeDuration(item.elapsed)+(item.gap?" · datos parciales":"")+" · "+item.reason;
+  row.append(name,meta);root.append(row);
+ }
+}
+function chargeFinish(i,reason,now=Date.now()){
+ const s=chargeSessions[i];if(!s)return;
+ if(s.last&&now-s.last.t>chargeReadGap)s.gap=true;
+ chargeHistory.unshift({name:s.name,port:i,end:now,wh:s.wh,elapsed:s.elapsed,reason,gap:s.gap});
+ chargeHistory=chargeHistory.slice(0,20);
+ if(!chargeSaveStore(chargeHistoryKey,chargeHistory))$("charge-message").textContent="El navegador no permite guardar el historial entre visitas.";
+ chargeSessions[i]=null;if(i===chargePort)$("charge-initial").value="";chargeHistoryRender();chargeRender();
+}
+function chargeObserve(i,p,now=Date.now()){
+ const s=chargeSessions[i];if(!s||!p||!ready||document.visibilityState!=="visible")return;
+ chargeSample(s,p.cw/100,now);
+ if(s.lowSince!==null&&now-s.lowSince>=30000)chargeFinish(i,"Sin potencia detectada",now);
+}
+function chargeStopAll(reason){for(let i=0;i<4;i++)if(chargeSessions[i])chargeFinish(i,reason);}
+function chargeConfigFromForm(){
+ return {name:$("charge-name").value.trim().slice(0,60),capacity:Number($("charge-capacity").value),
+ initial:$("charge-initial").value.trim()===""?NaN:Number($("charge-initial").value),
+ efficiency:Number($("charge-efficiency").value)/100,load:Number($("charge-load").value)};
+}
+function chargeLoadConfig(){
+ const c=chargeSessions[chargePort]||chargeConfigs[chargePort]||{name:"",capacity:"",initial:"",efficiency:.85,load:0};
+ $("charge-profile").value="0";$("charge-name").value=c.name;$("charge-capacity").value=String(c.capacity);$("charge-initial").value=chargeSessions[chargePort]?String(c.initial):"";$("charge-efficiency").value=String(c.efficiency*100);$("charge-load").value=String(c.load);
+}
+function chargeRender(now=Date.now()){
+ for(let i=0;i<4;i++){
+  const r=chargeRefs[i],s=chargeSessions[i],p=ports[i];
+  if(!r)continue;
+  r.title.textContent="Puerto "+(i+1)+(s?" · "+s.name:"");
+  r.w.textContent=ready&&p?(p.cw/100).toFixed(2)+" W":"— W";
+  r.status.textContent=s?(s.gap?"Datos parciales":s.last&&now-s.last.t<=chargeReadGap? (s.last.w<chargeMinW?"Potencia baja":"Midiendo"):"Esperando lectura"):"Sin sesión";
+  const e=s?chargeEstimate(s,now):null;
+  r.bar.style.width=e&&!s.gap?e.pct+"%":"0%";
+  r.percent.textContent=e&&!s.gap?Math.round(e.pct)+" % est.":"— %";
+  r.eta.textContent=e&&e.minutes!==null?"~ "+chargeDuration(Math.ceil(e.minutes)*60000):"—";
+  r.energy.textContent=s?s.wh.toFixed(2)+" Wh":"— Wh";
+  r.elapsed.textContent=s?chargeDuration(s.elapsed):"—";
+  r.note.textContent=!s?"":s.gap?"No se conoce la energía durante la interrupción. Detén y reinicia con el porcentaje actual.":e.raw>=100?"El modelo agotó la capacidad teórica; verifica el dispositivo.":e.minutes===null?"Esperando potencia estable (mín. 10 s) o carga neta suficiente.":"Estimación, no porcentaje real.";
+ }
+ const active=!!chargeSessions[chargePort];
+ for(const id of ["charge-profile","charge-name","charge-capacity","charge-initial","charge-efficiency","charge-load"])$(id).disabled=active;
+ $("charge-start").disabled=active||!ready||uiBusy||!!transferAbort||!!rotation||!ports[chargePort]||ports[chargePort].cw/100<chargeMinW;
+ $("charge-stop").disabled=!active;
+}
+function chargeInit(){
+ for(let i=0;i<4;i++){
+  const card=document.createElement("article");card.className="charge-card";
+  const entry={};const add=(tag,cls)=>{const el=document.createElement(tag);el.className=cls;card.append(el);return el;};
+  entry.title=add("b","charge-title");entry.w=add("strong","charge-w");entry.status=add("p","muted");
+  const track=add("div","bar");entry.bar=document.createElement("i");track.append(entry.bar);
+  entry.percent=add("span","charge-percent muted");
+  const stats=add("div","charge-stats");
+  for(const [key,label] of [["eta","Restante est."],["energy","Energía medida"],["elapsed","Tiempo con carga"]]){
+   const cell=document.createElement("div"),lab=document.createElement("span"),val=document.createElement("b");lab.className="muted";lab.textContent=label;cell.append(lab,val);stats.append(cell);entry[key]=val;
+  }
+  entry.note=add("p","muted");$("charge-cards").append(card);chargeRefs.push(entry);
+ }
+ $("charge-port").onchange=()=>{chargePort=Number($("charge-port").value);chargeLoadConfig();chargeRender();$("charge-message").textContent="";};
+ $("charge-profile").onchange=()=>{const i=Number($("charge-profile").value),p=CHARGE_PROFILES[i];if(p&&i){$("charge-name").value=p.name;$("charge-capacity").value=p.wh;}};
+ $("charge-start").onclick=()=>{
+  if(chargeSessions[chargePort]||!ready||uiBusy||transferAbort||rotation||!ports[chargePort]||ports[chargePort].cw/100<chargeMinW)return;
+  const c=chargeConfigFromForm();if(!chargeConfigValid(c)){$("charge-message").textContent="Escribe nombre, capacidad de 1–1000 Wh, batería inicial de 0–99%, eficiencia de 10–100% y consumo de 0–150 W.";return;}
+  chargeSessions[chargePort]=chargeNew(c,Date.now());chargeConfigs[chargePort]={...c,initial:""};chargeSaveStore(chargeProfilesKey,chargeConfigs);
+  $("charge-message").textContent="Sesión iniciada. La estimación aparece después de al menos 10 segundos de medición.";chargeRender();
+ };
+ $("charge-stop").onclick=()=>{chargeFinish(chargePort,"Finalizada manualmente");$("charge-message").textContent="Sesión finalizada y añadida al historial.";};
+ chargeLoadConfig();chargeHistoryRender();chargeRender();
+}
+
 function chart() {
   const canvas = $("chart"), ratio = devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -711,6 +884,7 @@ function chart() {
 
 function clearLive() {
   ready = false;
+  chargeStopAll("Bluetooth desconectado");
   readRgb = null;
   sendResource = null;
   writeRgb = null;
@@ -744,7 +918,8 @@ async function session(dev) {
       const view = event.target.value, reading = notification(view);
       if (!reading) return log(`Notificación no reconocida: ${hex(view)}`);
       ports[reading.port - 1] = reading;
-      render();
+      chargeObserve(reading.port - 1, reading);
+      render();chargeRender();
     };
     stream.addEventListener("characteristicvaluechanged", onUpdate);
     await step(stream.startNotifications(), 15, "Notificaciones");
@@ -757,11 +932,12 @@ async function session(dev) {
     const exclusive = job => { const run = queue.then(job); queue = run.catch(() => {}); return run; };
     const readPorts = async () => {
       for (let i = 0; i < 4; i++) {
-        if (ports[i]) continue;
+        if (ports[i] && (!chargeSessions[i] || uiBusy || transferAbort || rotation || document.visibilityState!=="visible")) continue;
+        const previous=ports[i];
         try {
           const reading = decode(i + 1, await step(readers[i].readValue(), 5, `Lectura ${PORTS[i]}`));
           // Una notificación recibida entretanto es más nueva.
-          if (reading && !ports[i]) { ports[i] = reading; render(); }
+          if (reading && ports[i]===previous) { ports[i] = reading; chargeObserve(i,reading); render();chargeRender(); }
         } catch (e) {
           if (!dev.gatt.connected) throw e;
           log(e.message);
@@ -1334,12 +1510,12 @@ $("share").onclick = async () => {
 setInterval(() => {
   const total = ready ? totalWatts(ports) : null;
   if (total !== null) samples.push({ t: Date.now(), w: total });
-  chart();
+  chart();chargeRender();
 }, 1000);
 addEventListener("resize", chart);
 // iOS puede suspender la página: al volver se comprueba el enlace de verdad.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") {stopRotation("Rotación detenida: página en segundo plano.");return;}
+  if (document.visibilityState !== "visible") {for(const s of chargeSessions)if(s){s.gap=true;s.last=null;s.points=[];s.lowSince=null;}stopRotation("Rotación detenida: página en segundo plano.");return;}
   if (!wanted) return;
   if (ready && !device.gatt.connected) dropped(); else if (!ready) wake();
 });
@@ -1349,6 +1525,7 @@ if (!navigator.bluetooth) {
   $("unsupported").hidden = false;
   $("connect").disabled = $("any").disabled = true;
 }
+chargeInit();
 render();
 chart();
 renderAnime();
