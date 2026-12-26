@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0b0f16">
 <title>DAO Studio</title>
@@ -53,13 +53,19 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
 .check input { width: 22px; height: 22px; accent-color: var(--mint); }
 #screen { height: auto; aspect-ratio: 320 / 172; border-radius: 10px; background: #000; }
 #result { width: 100%; border-radius: 10px; display: block; }
+#gallery { display:grid; gap:10px; }
+.gallery-card { border:1px solid #424d5e; border-radius:13px; padding:12px; display:grid; gap:8px; }
+.gallery-card img { width:100%; aspect-ratio:320/172; object-fit:contain; background:#000; border-radius:8px; }
+.gallery-card b { overflow-wrap:anywhere; }
+.gallery-card .actions button { flex:1 1 100px; padding:8px; }
+input[type=color] { width:70px; height:40px; border:0; background:transparent; }
 @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · envío experimental</p></div>
+    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · Studio v3</p></div>
     <span class="status" id="phase" data-phase="off" role="status">Sin conexión</span>
   </header>
 
@@ -88,8 +94,9 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
 
   <section class="panel">
     <h2>Animaciones</h2>
-    <label class="file"><span>Elegir un GIF</span><input type="file" id="gif" accept="image/gif"></label>
-    <p class="muted" id="gifinfo" role="status">Hasta 15 MB y 120 cuadros. Procesamiento local.</p>
+    <label class="file"><span>Elegir imagen, GIF o video</span><input type="file" id="gif" accept="image/gif,image/png,image/jpeg,image/webp,video/*,.mov,.mp4"></label>
+    <p class="muted" id="gifinfo" role="status">GIF hasta 15 MB y 120 cuadros; video hasta 50 MB. Procesamiento local.</p>
+    <label class="muted" for="video-duration">Duración máxima de video (desde el inicio)</label><select id="video-duration"><option value="2">2 segundos</option><option value="4" selected>4 segundos</option><option value="6">6 segundos</option></select>
     <div class="panel" id="editor" hidden>
       <canvas id="screen" width="320" height="172" role="img" aria-label="Vista previa a 320 × 172"></canvas>
       <label class="check"><input type="checkbox" id="crop">Recortar para llenar la pantalla</label>
@@ -97,10 +104,10 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
       <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
       <button id="convert" class="primary">Convertir a 320 × 172</button>
       <button id="export-zkbm">Exportar archivo DAO (.gif.bin)</button>
-      <label class="muted" for="ble-size">Tamaño de paquete Bluetooth · prueba v2</label>
+      <label class="muted" for="ble-size">Tamaño de paquete Bluetooth · transferencia</label>
       <select id="ble-size"><option value="182" selected>182 bytes (prueba iPhone)</option><option value="20">20 bytes (máxima compatibilidad, lento)</option><option value="244">244 bytes (alternativa)</option><option value="500">500 bytes (captura Android original)</option></select>
-      <button id="send-dao" disabled>Enviar animación (experimental v2)</button>
-      <button id="cancel-dao" hidden>Cancelar envío</button>
+      <button id="send-dao" disabled>Enviar animación (experimental)</button>
+      <label class="muted" for="profile-name">Nombre para guardar</label><input id="profile-name" type="text" maxlength="80" placeholder="Mi animación"><label class="check"><input type="checkbox" id="save-rgb">Incluir los ajustes RGB seleccionados</label><button id="save-gallery">Guardar en galería</button>
       <p class="muted" id="zkbm-status" role="status"></p>
       <div id="output" hidden>
         <img id="result" alt="GIF convertido">
@@ -112,7 +119,25 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
   </section>
 
   <section class="panel">
-    <h2>Lectura RGB</h2>
+    <h2>Mi galería</h2>
+    <p class="muted" id="gallery-status" role="status">Cargando biblioteca local…</p>
+    <div id="gallery"></div>
+    <label for="rotation-min" class="muted">Cambiar las animaciones seleccionadas cada</label>
+    <select id="rotation-min"><option value="5">5 minutos</option><option value="15">15 minutos</option><option value="30" selected>30 minutos</option><option value="60">60 minutos</option></select>
+    <div class="actions"><button id="rotation-start" disabled>Iniciar rotación</button><button id="rotation-stop" disabled>Detener rotación</button></div>
+    <p class="muted" id="rotation-status" role="status">La rotación necesita esta página visible y conectada. Cada cambio escribe un recurso; se desconoce la vida útil de la memoria.</p>
+    <button id="cancel-dao" hidden>Cancelar envío activo</button>
+  </section>
+
+  <section class="panel">
+    <h2>Iluminación RGB</h2>
+    <label class="check"><input type="checkbox" id="rgb-power" checked>Encender iluminación</label>
+    <label class="muted" for="rgb-mode">Efecto</label>
+    <select id="rgb-mode"><option value="steady">Normalmente encendido</option><option value="breathe">Respiración</option><option value="flow">Marquesina</option><option value="rainbow">Arcoíris</option></select>
+    <label class="check"><input id="rgb-single" type="checkbox">Color único</label>
+    <label class="check">Color <input type="color" id="rgb-color" value="#52ebc4"></label>
+    <button id="rgb-apply" disabled>Aplicar iluminación (experimental)</button>
+    <p class="muted" id="rgb-status" role="status">Comandos extraídos de la app oficial; falta probarlos físicamente.</p>
     <dl>
       <dt>2011</dt><dd id="rgb0">—</dd>
       <dt>2012</dt><dd id="rgb1">—</dd>
@@ -583,6 +608,7 @@ let ready = false;        // telemetría activa
 let device = null;
 let wake = () => {};      // interrumpe la espera entre reintentos
 let sendResource = null, transferAbort = null;
+let writeRgb = null, uiBusy = false;
 let readRgb = null;       // disponible solo con la sesión activa
 let dropped = () => {};   // avisa a la sesión de que se cortó el enlace
 
@@ -676,6 +702,9 @@ function clearLive() {
   ready = false;
   readRgb = null;
   sendResource = null;
+  writeRgb = null;
+  stopRotation("Rotación detenida: conexión perdida.");
+  syncControls();
   $("send-dao").disabled = true;
   transferAbort?.abort();
   $("reread").disabled = true;
@@ -753,8 +782,20 @@ async function session(dev) {
       const c = await find("1011");
       await daoSend(c,bytes,hash,{step,signal,progress,packetSize,trace:log});
     });
-    $("send-dao").disabled = !!transferAbort;
-    $("reread").disabled = false;
+    writeRgb = (settings, signal) => exclusive(async () => {
+      const commands = rgbCommands(settings);
+      for (const [id, bytes] of commands) {
+        if (!alive || !dev.gatt.connected || signal?.aborted) throw new Error("RGB interrumpido");
+        const c = await find(id);
+        const write = c.writeValueWithResponse || c.writeValue;
+        if (!write) throw new Error("El navegador no permite escribir RGB");
+        await step(write.call(c, bytes), 10, "Escritura " + id);
+        const actual = await step(c.readValue(), 5, "Lectura " + id);
+        if (actual.byteLength !== bytes.length || bytes.some((b,i)=>actual.getUint8(i)!==b)) throw new Error("Lectura de confirmación distinta en " + id);
+      }
+      await rgb();
+    });
+    syncControls();
     for (;;) {
       await Promise.race([sleep(10000), lost]);
       await exclusive(readPorts);
@@ -811,7 +852,7 @@ function stop() {
 $("connect").onclick = () => wanted ? stop() : choose(false);
 $("any").onclick = () => { if (wanted) stop(); choose(true); };
 $("copy").onclick = async () => {
-  const text = [`DAO Studio web v2 · ${navigator.userAgent}`,
+  const text = [`DAO Studio web v3 · ${navigator.userAgent}`,
     `Firmware ${$("firmware").textContent} · Recursos ${$("resources").textContent}`,
     `Total: ${$("total").textContent} W`,
     ...ports.map((p, i) => `Puerto ${i + 1}: ${p ? `${(p.cw / 100).toFixed(2)} W · ${p.volts.toFixed(2)} V · ${p.amps.toFixed(2)} A` : "sin lectura"}`),
@@ -826,7 +867,7 @@ $("reread").onclick = async () => {
   if (!readRgb) return;
   $("reread").disabled = true;
   try { await readRgb(); } catch (e) { log(`RGB: ${e.message}`); }
-  $("reread").disabled = !readRgb;
+  syncControls();
 };
 
 // --- Animaciones: todo ocurre en el dispositivo ---
@@ -835,8 +876,9 @@ let clip = null, clipToken = 0, resultFile = null, resultUrl = "";
 const breathe = () => new Promise(r => setTimeout(r));
 /** Dibuja un cuadro sobre negro a 320 × 172, completo o recortado para llenar. */
 function fitFrame(source, g, crop) {
-  const scale = (crop ? Math.max : Math.min)(W / source.width, H / source.height);
-  const w = source.width * scale, h = source.height * scale;
+  const sw=source.videoWidth || source.naturalWidth || source.width, sh=source.videoHeight || source.naturalHeight || source.height;
+  const scale = (crop ? Math.max : Math.min)(W / sw, H / sh);
+  const w = sw * scale, h = sh * scale;
   g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
   g.drawImage(source, (W - w) / 2, (H - h) / 2, w, h);
@@ -848,36 +890,69 @@ function dropResult() {
   if (resultUrl) URL.revokeObjectURL(resultUrl);
   resultUrl = ""; resultFile = null;
 }
-$("gif").onchange = async () => {
+function mediaEvent(el, event, action) {
+  return new Promise((ok,no)=>{
+    const cleanup=()=>{clearTimeout(timer);el.removeEventListener(event,done);el.removeEventListener("error",fail);};
+    const done=()=>{cleanup();ok();}, fail=()=>{cleanup();no(new Error("Formato multimedia no compatible con este navegador."));};
+    const timer=setTimeout(()=>{cleanup();no(new Error("Tiempo agotado al abrir multimedia."));},15000);
+    el.addEventListener(event,done,{once:true});el.addEventListener("error",fail,{once:true});
+    try{action();}catch(e){cleanup();no(e);}
+  });
+}
+async function importFile(file) {
+  if(!file || uiBusy || rotation) return;
   $("zkbm-status").textContent = "";
-  const file = $("gif").files[0];
-  $("gif").value = "";
-  if (!file) return;
-  const token = ++clipToken;
-  clip = null; dropResult(); $("editor").hidden = true;
+  const token=++clipToken;
+  clip=null;dropResult();$("editor").hidden=true;
+  const duration=Number($("video-duration").value);
+  uiBusy=true;syncControls();
   try {
-    if (file.size > 15 * 1024 * 1024) throw new Error("El archivo supera el límite de 15 MB.");
-    const source = document.createElement("canvas"), small = document.createElement("canvas");
-    small.width = W; small.height = H;
-    const g = small.getContext("2d", { willReadFrequently: true });
-    const frames = [];
-    const info = await decodeGif(new Uint8Array(await file.arrayBuffer()), async (rgba, ms, w, h) => {
-      if (token !== clipToken) throw new Error("cancelado");
-      if (!frames.length) { source.width = w; source.height = h; }
-      source.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
-      // Se guardan solo las dos versiones pequeñas, no los cuadros originales.
-      frames.push({ ms, fit: fitFrame(source, g, false), fill: fitFrame(source, g, true) });
-      $("gifinfo").textContent = `Leyendo… ${frames.length} cuadros`;
-      await breathe();
-    });
-    clip = { name: file.name.replace(/\.gif$/i, ""), frames, started: performance.now() };
-    $("gifinfo").textContent = `${file.name} · ${info.width} × ${info.height} · ${info.frames} cuadros · ${Math.ceil(file.size / 1024)} KB`;
-    $("editor").hidden = false;
-    requestAnimationFrame(play);
-  } catch (e) {
-    if (token === clipToken) $("gifinfo").textContent = e.message;
-  }
-};
+    const isGif=file.type==="image/gif" || /\.gif$/i.test(file.name);
+    const isVideo=file.type.startsWith("video/") || /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+    if(file.size>(isVideo?50:15)*1024*1024)throw new Error("El archivo supera el límite de tamaño.");
+    const source=document.createElement("canvas"), small=document.createElement("canvas");
+    small.width=W;small.height=H;
+    const g=small.getContext("2d",{willReadFrequently:true}), frames=[];
+    const add=(element,ms)=>{if(token!==clipToken)throw new Error("Cancelado");frames.push({ms,fit:fitFrame(element,g,false),fill:fitFrame(element,g,true)});$("gifinfo").textContent="Leyendo… "+frames.length+" cuadros";};
+    let dimensions;
+    if(isGif){
+      const info=await decodeGif(new Uint8Array(await file.arrayBuffer()),async(rgba,ms,w,h)=>{
+        if(!frames.length){source.width=w;source.height=h;}
+        source.getContext("2d").putImageData(new ImageData(rgba,w,h),0,0);add(source,ms);await breathe();
+      });
+      dimensions=info.width+" × "+info.height;
+    }else{
+      const url=URL.createObjectURL(file);
+      try{
+        if(isVideo){
+          const v=document.createElement("video");v.muted=true;v.playsInline=true;v.preload="auto";
+          try{
+            await mediaEvent(v,"loadeddata",()=>{v.src=url;v.load();});
+            if(!Number.isFinite(v.duration)||v.duration<=0||!v.videoWidth)throw new Error("Video sin duración válida.");
+            const seconds=Math.min(duration,v.duration),count=Math.max(1,Math.ceil(seconds*6));
+            dimensions=v.videoWidth+" × "+v.videoHeight;
+            for(let i=0;i<count;i++){
+              const t=Math.min(i*seconds/count,Math.max(0,v.duration-0.01));
+              if(Math.abs(v.currentTime-t)>0.005)await mediaEvent(v,"seeked",()=>{v.currentTime=t;});
+              add(v,Math.max(20,Math.round(seconds*1000/count)));await breathe();
+            }
+          }finally{v.removeAttribute("src");v.load();}
+        }else{
+          const img=new Image();await mediaEvent(img,"load",()=>{img.src=url;});
+          if(!img.naturalWidth)throw new Error("Imagen inválida.");
+          dimensions=img.naturalWidth+" × "+img.naturalHeight;add(img,170);
+        }
+      }finally{URL.revokeObjectURL(url);}
+    }
+    if(token!==clipToken||!frames.length)throw new Error("No hay cuadros.");
+    clip={name:file.name.replace(/\.[^.]+$/,""),frames,started:performance.now()};
+    $("profile-name").value=clip.name.slice(0,80);
+    $("gifinfo").textContent=file.name+" · "+dimensions+" · "+frames.length+" cuadros · "+Math.ceil(file.size/1024)+" KB";
+    $("editor").hidden=false;requestAnimationFrame(play);
+  }catch(e){$("gifinfo").textContent=e.message;}
+  finally{uiBusy=false;syncControls();}
+}
+$("gif").onchange=()=>{const file=$("gif").files[0];$("gif").value="";importFile(file);};
 function play(now) {
   if (!clip) return;
   const { frames } = clip, speed = Number($("speed").value);
@@ -888,6 +963,8 @@ function play(now) {
 }
 $("crop").onchange = $("speed").onchange = () => { dropResult(); $("zkbm-status").textContent = ""; };
 $("convert").onclick = async () => {
+  if(!clip || uiBusy || transferAbort || rotation)return;
+  uiBusy=true;syncControls();
   const { name, frames } = clip, token = clipToken;
   const crop = $("crop").checked, speed = Number($("speed").value);
   dropResult();
@@ -908,11 +985,12 @@ $("convert").onclick = async () => {
     if (token === clipToken) $("gifinfo").textContent = e.message;
   }
   controls.forEach(c => { c.disabled = false; });
-  $("send-dao").disabled = !sendResource || !!transferAbort;
+  uiBusy=false;syncControls();
   $("convert").textContent = "Convertir a 320 × 172";
 };
 $("export-zkbm").onclick = async () => {
-  if (!clip) return;
+  if (!clip || uiBusy || transferAbort || rotation) return;
+  uiBusy=true;syncControls();
   const { name, frames } = clip, token = clipToken;
   const crop = $("crop").checked, speed = Number($("speed").value);
   const controls = [$("convert"), $("export-zkbm"), $("crop"), $("speed"), $("gif"), $("send-dao")];
@@ -934,39 +1012,159 @@ $("export-zkbm").onclick = async () => {
     setTimeout(() => URL.revokeObjectURL(url), 30000);
     status.textContent = `ZKBM generado: ${info.count} cuadros · ${info.delay} ms/cuadro · ${Math.ceil(file.size/1024)} KB. No enviado al cargador.`;
   } catch(e) { status.textContent = e.message || String(e); }
-  finally { controls.forEach(c => { c.disabled = false; }); $("send-dao").disabled = !sendResource || !!transferAbort; }
+  finally { controls.forEach(c => { c.disabled = false; }); uiBusy=false;syncControls(); }
 };
-$("send-dao").onclick = async () => {
-  if (!clip || !sendResource || transferAbort) return;
-  if (!confirm("La prueba puede reemplazar el protector actual. Desconecta las cargas y cierra la app oficial antes de enviar. ¿Continuar?")) return;
-  const send=sendResource, controller=new AbortController(), packetSize=Number($("ble-size").value);
-  transferAbort=controller;
-  const controls=["gif","crop","speed","convert","export-zkbm","send-dao","reread","ble-size"].map($);
-  controls.forEach(c=>c.disabled=true);
-  $("cancel-dao").hidden=false;
-  const status=$("zkbm-status");
+// RGB: comandos de ChargePresenterIml y ChargeSettingFragmentV4 del APK.
+function rgbCommands(s) {
+  if(typeof s?.on!=="boolean")throw new Error("RGB inválido");
+  if(!s.on)return [["2011",Uint8Array.of(0)]];
+  const modes={steady:[1,5],breathe:[2,6],flow:[3,7],rainbow:[4,4]};
+  if(!Object.hasOwn(modes,s.mode)||typeof s.single!=="boolean"||!/^#[0-9a-f]{6}$/i.test(s.color))throw new Error("RGB inválido");
+  const single=s.single&&s.mode!=="rainbow", code=modes[s.mode][single?1:0];
+  const rgb=single?s.color.slice(1).match(/../g).map(x=>parseInt(x,16)):[0,0,0];
+  return [["2011",Uint8Array.of(1)],["2012",Uint8Array.of(code,...rgb)]];
+}
+const rgbSettings=()=>({on:$("rgb-power").checked,mode:$("rgb-mode").value,single:$("rgb-single").checked,color:$("rgb-color").value});
+let gallery=[], selected=new Set(), rotation=null, galleryUrls=[];
+function syncControls(){
+  const busy=uiBusy||!!transferAbort||!!rotation;
+  for(const id of ["gif","video-duration","crop","speed","convert","export-zkbm","save-gallery","save-rgb","profile-name","ble-size"])$(id).disabled=busy;
+  $("send-dao").disabled=busy||!clip||!sendResource;
+  $("reread").disabled=busy||!readRgb;
+  $("rgb-apply").disabled=busy||!writeRgb;
+  $("rgb-single").disabled=busy||!$("rgb-power").checked||$("rgb-mode").value==="rainbow";
+  $("rgb-color").disabled=$("rgb-single").disabled||!$("rgb-single").checked;
+  $("rgb-power").disabled=busy;$("rgb-mode").disabled=busy||!$("rgb-power").checked;
+  $("rotation-start").disabled=busy||!sendResource||selected.size<2;
+  $("rotation-stop").disabled=!rotation;
+  $("rotation-min").disabled=busy;
+  $("cancel-dao").hidden=!transferAbort;
+  for(const el of $("gallery").querySelectorAll("button,input"))el.disabled=busy|| (el.dataset.send==="true"&&!sendResource);
+}
+for(const id of ["rgb-power","rgb-mode","rgb-single"])$(id).onchange=syncControls;
+$("rgb-apply").onclick=async()=>{
+  if(!writeRgb||uiBusy||transferAbort||rotation)return;
+  const apply=writeRgb;uiBusy=true;syncControls();
+  try{await apply(rgbSettings());$("rgb-status").textContent="Valores confirmados por lectura BLE. Comprueba las luces físicamente.";}
+  catch(e){$("rgb-status").textContent="RGB no confirmado: "+e.message;log($("rgb-status").textContent);}
+  finally{uiBusy=false;syncControls();}
+};
+let dbPromise;
+function db(){
+  if(!dbPromise)dbPromise=new Promise((ok,no)=>{
+    const req=indexedDB.open("dao-studio-gallery",1);
+    req.onupgradeneeded=()=>req.result.createObjectStore("profiles",{keyPath:"id"});
+    req.onsuccess=()=>ok(req.result);req.onerror=()=>no(req.error);req.onblocked=()=>no(new Error("Cierra otras pestañas de DAO Studio"));
+  }).catch(e=>{dbPromise=null;throw e;});
+  return dbPromise;
+}
+async function dbAction(mode,op){
+  const d=await db();
+  return new Promise((ok,no)=>{
+    const tx=d.transaction("profiles",mode),req=op(tx.objectStore("profiles"));
+    tx.oncomplete=()=>ok(req.result);tx.onabort=tx.onerror=()=>no(tx.error||req.error||new Error("Error de almacenamiento"));
+  });
+}
+async function refreshGallery(){
+  try{
+    gallery=await dbAction("readonly",s=>s.getAll());gallery.sort((a,b)=>b.created-a.created);
+    selected=new Set([...selected].filter(id=>gallery.some(item=>item.id===id)));
+    renderGallery();
+    $("gallery-status").textContent=gallery.length?gallery.length+" perfiles guardados en este navegador.":"Aún no hay animaciones. Importa una y guárdala aquí.";
+  }catch(e){$("gallery-status").textContent="Galería no disponible: "+e.message;}
+  syncControls();
+}
+function renderGallery(){
+  for(const url of galleryUrls)URL.revokeObjectURL(url);galleryUrls=[];
+  $("gallery").replaceChildren();
+  for(const item of gallery){
+    const card=document.createElement("article");card.className="gallery-card";
+    const img=document.createElement("img");img.alt=item.name;img.loading="lazy";img.src=URL.createObjectURL(item.gif);galleryUrls.push(img.src);
+    const title=document.createElement("b");title.textContent=item.name;
+    const meta=document.createElement("p");meta.className="muted";meta.textContent=item.count+" cuadros · "+Math.ceil(item.bin.size/1024)+" KB"+(item.rgb?" · RGB incluido":"");
+    const check=document.createElement("label");check.className="check";
+    const input=document.createElement("input");input.type="checkbox";input.checked=selected.has(item.id);
+    input.onchange=()=>{if(input.checked)selected.add(item.id);else selected.delete(item.id);syncControls();};
+    check.append(input," Incluir en rotación");
+    const actions=document.createElement("div");actions.className="actions";
+    const btn=(label,handler)=>{const b=document.createElement("button");b.textContent=label;b.onclick=handler;actions.append(b);return b;};
+    btn("Enviar",()=>{if(confirm("¿Sustituir el protector actual con "+item.name+(item.rgb?" y aplicar su iluminación":"")+"?"))sendItem(item);}).dataset.send="true";
+    btn("Editar",()=>{if(item.rgb){$("rgb-power").checked=item.rgb.on;$("rgb-mode").value=item.rgb.mode;$("rgb-single").checked=item.rgb.single;$("rgb-color").value=item.rgb.color;$("save-rgb").checked=true;}else $("save-rgb").checked=false;importFile(new File([item.gif],item.name+".gif",{type:"image/gif"}));});
+    btn("Eliminar",async()=>{if(!confirm("¿Eliminar "+item.name+" de esta galería local?"))return;try{await dbAction("readwrite",s=>s.delete(item.id));await refreshGallery();}catch(e){$("gallery-status").textContent=e.message;}});
+    card.append(img,title,meta,check,actions);$("gallery").append(card);
+  }
+}
+async function prepareClip(status,signal){
+  if(!clip)throw new Error("Importa una animación.");
   const crop=$("crop").checked,speed=Number($("speed").value);
   const frames=clip.frames.map(f=>({rgba:(crop?f.fill:f.fit).data,ms:f.ms/speed}));
-  const check=()=>{if(controller.signal.aborted) throw new Error("Transferencia cancelada.");};
-  try {
-    const bytes=await encodeZkbm(frames,async(n,total)=>{check();status.textContent="Preparando binario "+n+"/"+total;await breathe();});
-    inspectZkbm(bytes);daoStart(bytes.length);
-    const gif=await encodeGif(frames,W,H,async n=>{check();status.textContent="Preparando identidad GIF "+n+"/"+frames.length;await breathe();});
-    check();
-    await send(bytes,daoMd5(gif),controller.signal,(message,pct)=>{status.textContent=message+" · "+pct+" %";},packetSize);
-    log("Transferencia de imagen: MD5 confirmado. Falta comprobar físicamente.");
-  } catch(e) {
-    status.textContent="Envío detenido: "+(e.message||e)+". No se reintentará automáticamente.";
-    log(status.textContent);
-  } finally {
-    transferAbort=null;
-    controls.forEach(c=>c.disabled=false);
-    $("send-dao").disabled=!sendResource;
-    $("reread").disabled=!readRgb;
-    $("cancel-dao").hidden=true;
-  }
+  const check=()=>{if(signal?.aborted)throw new Error("Transferencia cancelada.");};
+  const bin=await encodeZkbm(frames,async(n,total)=>{check();status("Preparando binario "+n+"/"+total);await breathe();});
+  const info=inspectZkbm(bin);daoStart(bin.length);
+  const gif=await encodeGif(frames,W,H,async n=>{check();status("Preparando GIF "+n+"/"+frames.length);await breathe();});
+  check();
+  return {bin:new Blob([bin],{type:"application/octet-stream"}),gif:new Blob([gif],{type:"image/gif"}),count:info.count,name:$("profile-name").value.trim()||clip.name};
+}
+$("save-gallery").onclick=async()=>{
+  if(!clip||uiBusy||transferAbort||rotation)return;
+  uiBusy=true;syncControls();
+  const status=$("zkbm-status");
+  try{
+    const item=await prepareClip(msg=>status.textContent=msg);
+    item.id=crypto.randomUUID?.()||Date.now()+"-"+Math.random();item.created=Date.now();
+    item.rgb=$("save-rgb").checked?rgbSettings():null;
+    if(item.rgb)rgbCommands(item.rgb);
+    await dbAction("readwrite",s=>s.put(item));await refreshGallery();
+    status.textContent="Guardado en la galería: "+item.name;
+  }catch(e){status.textContent="No se pudo guardar: "+e.message;}
+  finally{uiBusy=false;syncControls();}
 };
-$("cancel-dao").onclick=()=>transferAbort?.abort();
+async function sendItem(item, fromRotation=false){
+  if(!sendResource||transferAbort||uiBusy||(!fromRotation&&rotation))return false;
+  const send=sendResource, apply=writeRgb, controller=new AbortController(), packetSize=Number($("ble-size").value);
+  transferAbort=controller;syncControls();
+  const say=msg=>{$("zkbm-status").textContent=msg;$("gallery-status").textContent=msg;};
+  let transferred=false;
+  try{
+    if(!item)item=await prepareClip(say,controller.signal);
+    const bytes=new Uint8Array(await item.bin.arrayBuffer()),gif=new Uint8Array(await item.gif.arrayBuffer());
+    inspectZkbm(bytes);daoStart(bytes.length);
+    if(controller.signal.aborted)throw new Error("Transferencia cancelada.");
+    await send(bytes,daoMd5(gif),controller.signal,(msg,pct)=>say(msg+" · "+pct+" %"),packetSize);
+    transferred=true;
+    log("Transferencia de imagen: MD5 confirmado. Falta comprobar físicamente.");
+    if(item.rgb){if(!apply)throw new Error("RGB no disponible");await apply(item.rgb,controller.signal);}
+    say("Enviado: "+item.name+" · MD5 confirmado"+(item.rgb?" · RGB confirmado por lectura":"")+". Comprueba la pantalla física.");
+    return true;
+  }catch(e){say((transferred?"Imagen enviada; RGB no confirmado: ":"Envío detenido: ")+(e.message||e)+". No se reintentará automáticamente.");log($("gallery-status").textContent);return false;}
+  finally{transferAbort=null;syncControls();}
+}
+$("send-dao").onclick=()=>{if(clip&&sendResource&&!transferAbort&&!uiBusy&&!rotation&&confirm("La prueba puede reemplazar el protector actual. Desconecta las cargas y cierra la app oficial antes de enviar. ¿Continuar?"))sendItem(null);};
+$("cancel-dao").onclick=()=>{stopRotation("Rotación cancelada.");transferAbort?.abort();};
+function stopRotation(reason){
+  if(!rotation)return;
+  clearTimeout(rotation.timer);rotation=null;
+  $("rotation-status").textContent=reason||"Rotación detenida. No cancela un envío en curso.";syncControls();
+}
+async function rotationTick(current){
+  if(rotation!==current)return;
+  if(!sendResource||document.visibilityState!=="visible"){stopRotation("Rotación detenida: conexión o visibilidad perdida.");return;}
+  const item=current.items[current.index];
+  $("rotation-status").textContent="Enviando "+item.name+"…";
+  const ok=await sendItem(item,true);
+  if(rotation!==current)return;
+  if(!ok){stopRotation("Rotación detenida tras un error; no se repetirá automáticamente.");return;}
+  current.index=(current.index+1)%current.items.length;
+  $("rotation-status").textContent="Siguiente: "+current.items[current.index].name+" en "+current.minutes+" min.";
+  current.timer=setTimeout(()=>rotationTick(current),current.minutes*60000);
+}
+$("rotation-start").onclick=()=>{
+  const items=gallery.filter(x=>selected.has(x.id)),minutes=Number($("rotation-min").value);
+  if(items.length<2||!sendResource||uiBusy||transferAbort||rotation)return;
+  if(!confirm("Se enviará la primera animación ahora y las demás cada "+minutes+" minutos, incluidos los ajustes RGB guardados. Cada cambio escribe en el cargador. ¿Continuar?"))return;
+  rotation={items,minutes,index:0,timer:null};syncControls();rotationTick(rotation);
+};
+$("rotation-stop").onclick=()=>stopRotation();
 $("share").onclick = async () => {
   try {
     if (navigator.canShare?.({ files: [resultFile] })) return await navigator.share({ files: [resultFile] });
@@ -985,17 +1183,20 @@ setInterval(() => {
 addEventListener("resize", chart);
 // iOS puede suspender la página: al volver se comprueba el enlace de verdad.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || !wanted) return;
+  if (document.visibilityState !== "visible") {stopRotation("Rotación detenida: página en segundo plano.");return;}
+  if (!wanted) return;
   if (ready && !device.gatt.connected) dropped(); else if (!ready) wake();
 });
 
-if (/Android/i.test(navigator.userAgent)) $("ble-size").value="500";
+// 182 bytes es la configuración probada; no se selecciona 500 automáticamente.
 if (!navigator.bluetooth) {
   $("unsupported").hidden = false;
   $("connect").disabled = $("any").disabled = true;
 }
 render();
 chart();
+refreshGallery();
+syncControls();
 </script>
 </body>
 </html>
