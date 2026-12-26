@@ -59,7 +59,7 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
 <body>
 <main>
   <header>
-    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · solo lectura</p></div>
+    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · envío experimental</p></div>
     <span class="status" id="phase" data-phase="off" role="status">Sin conexión</span>
   </header>
 
@@ -89,21 +89,24 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
   <section class="panel">
     <h2>Animaciones</h2>
     <label class="file"><span>Elegir un GIF</span><input type="file" id="gif" accept="image/gif"></label>
-    <p class="muted" id="gifinfo" role="status">Hasta 15 MB y 120 cuadros. No sale de tu iPhone.</p>
+    <p class="muted" id="gifinfo" role="status">Hasta 15 MB y 120 cuadros. Procesamiento local.</p>
     <div class="panel" id="editor" hidden>
       <canvas id="screen" width="320" height="172" role="img" aria-label="Vista previa a 320 × 172"></canvas>
       <label class="check"><input type="checkbox" id="crop">Recortar para llenar la pantalla</label>
       <label class="muted" for="speed">Velocidad</label>
       <select id="speed"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
       <button id="convert" class="primary">Convertir a 320 × 172</button>
+      <button id="export-zkbm">Exportar archivo DAO (.gif.bin)</button>
+      <button id="send-dao" disabled>Enviar animación (experimental)</button>
+      <button id="cancel-dao" hidden>Cancelar envío</button>
+      <p class="muted" id="zkbm-status" role="status"></p>
       <div id="output" hidden>
         <img id="result" alt="GIF convertido">
         <p class="muted">Mantén pulsada la imagen para guardarla, o usa Compartir.</p>
         <button id="share">Compartir GIF</button>
       </div>
     </div>
-    <p class="amber">Envío al cargador: pendiente</p>
-    <p class="muted">Falta descifrar el formato ZKBM y la transferencia. Por ahora, guarda el GIF y envíalo con la app original.</p>
+    <p class="amber">Prueba de transferencia: puede sustituir el protector actual. Comprueba el resultado en la pantalla física. No cambia el firmware.</p>
   </section>
 
   <section class="panel">
@@ -247,7 +250,7 @@ function unpack(parts, minimum, total) {
 }
 
 /** Paleta de hasta 256 colores por corte de mediana sobre un histograma de 15 bits. */
-function quantize(rgba) {
+function quantize(rgba, maxColors = 256) {
   const counts = new Uint32Array(32768), total = rgba.length / 4;
   const key = i => (rgba[i] >> 3) << 10 | (rgba[i + 1] >> 3) << 5 | rgba[i + 2] >> 3;
   for (let i = 0; i < rgba.length; i += 4) counts[key(i)]++;
@@ -266,7 +269,7 @@ function quantize(rgba) {
   const used = [];
   for (let k = 0; k < 32768; k++) if (counts[k]) used.push(k);
   const boxes = [measure(used)];
-  while (boxes.length < 256) {
+  while (boxes.length < maxColors) {
     let best = 0;
     for (let i = 1; i < boxes.length; i++) if (boxes[i].score > boxes[best].score) best = i;
     const box = boxes[best];
@@ -327,11 +330,209 @@ async function encodeGif(frames, width, height, pause = async () => {}) {
   for (const c of chunks) { all.set(c, at); at += c.length; }
   return all;
 }
+/**
+ * DAO ZKBM resource, reverse-engineered from four locally supplied examples.
+ * This codec does not perform Bluetooth writes or firmware updates.
+ */
+const ZKBM_WIDTH = 320, ZKBM_HEIGHT = 172;
+const ZKBM_PIXELS = ZKBM_WIDTH * ZKBM_HEIGHT;
+function zkbmTimeline(frames) {
+  if (!frames.length || frames.length > 120 || frames.some(f => !Number.isFinite(f.ms) || f.ms <= 0)) {
+    throw new Error("Duración de animación inválida.");
+  }
+  const duration = frames.reduce((sum, f) => sum + f.ms, 0);
+  const count = Math.min(120, Math.max(frames.length, Math.ceil(duration / Math.min(255, ...frames.map(f => f.ms)))));
+  const delay = Math.round(duration / count);
+  if (delay < 1 || delay > 255) throw new Error("La duración no cabe en el formato ZKBM observado (120 cuadros, 255 ms por cuadro).");
+  const uniform = [];
+  let at = 0, end = frames[0].ms;
+  for (let i = 0; i < count; i++) {
+    const t = (i + 0.5) * duration / count;
+    while (at < frames.length - 1 && t >= end) end += frames[++at].ms;
+    uniform.push(frames[at]);
+  }
+  return { frames: uniform, delay };
+}
+function zkbmFrame(rgba) {
+  if (rgba.length !== ZKBM_PIXELS * 4) throw new Error("ZKBM requiere cuadros de 320 × 172.");
+  const { palette, pixels } = quantize(rgba, 255);
+  const map = new Map(), colors = [], indices = new Uint8Array(ZKBM_PIXELS);
+  for (let i = 0; i < pixels.length; i++) {
+    const p = pixels[i] * 3;
+    const color = (palette[p] >> 3) << 11 | (palette[p+1] >> 2) << 5 | palette[p+2] >> 3;
+    if (!map.has(color)) { map.set(color, colors.length); colors.push(color); }
+    indices[i] = map.get(color);
+  }
+  const pal = new Uint8Array(colors.length * 2), pv = new DataView(pal.buffer);
+  colors.forEach((c, i) => pv.setUint16(i * 2, c, true));
+  const packed = new Uint8Array(ZKBM_PIXELS * 2);
+  let cursor = 0;
+  for (let i = 0; i < indices.length;) {
+    const value = indices[i];
+    let count = 1;
+    while (count < 255 && i + count < indices.length && indices[i + count] === value) count++;
+    packed[cursor++] = value; packed[cursor++] = count;
+    i += count;
+  }
+  return { pal, packed: packed.subarray(0, cursor) };
+}
+async function encodeZkbm(input, pause = async () => {}) {
+  const { frames, delay } = zkbmTimeline(input);
+  const parts = [];
+  let offset = 16 + 32 * frames.length;
+  const header = new Uint8Array(offset), v = new DataView(header.buffer);
+  header.set([0x5a, 0x4b, 0x42, 0x4d, frames.length, delay]);
+  for (let i = 0; i < frames.length; i++) {
+    const { pal, packed } = zkbmFrame(frames[i].rgba);
+    const at = 8 + i * 32;
+    v.setUint16(at + 8, ZKBM_WIDTH, true);
+    v.setUint16(at + 10, ZKBM_HEIGHT, true);
+    v.setUint32(at + 12, offset, true);
+    v.setUint32(at + 16, offset + pal.length, true);
+    v.setUint32(at + 20, packed.length, true);
+    v.setUint32(at + 24, pal.length / 2, true);
+    parts.push(pal, packed);
+    offset += pal.length + packed.length;
+    await pause(i + 1, frames.length);
+  }
+  const out = new Uint8Array(offset);
+  out.set(header);
+  let at = header.length;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  inspectZkbm(out);
+  return out;
+}
+/** Strict bounds, palette and run validation. Legacy samples can omit their final pixel. */
+function inspectZkbm(bytes, { legacy = false } = {}) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const fail = () => { throw new Error("Estructura ZKBM inválida."); };
+  if (bytes.length < 48 || bytes[0] !== 90 || bytes[1] !== 75 || bytes[2] !== 66 || bytes[3] !== 77 || !bytes[4] || !bytes[5]) fail();
+  const count = bytes[4], delay = bytes[5];
+  let expected = 16 + 32 * count;
+  if (expected > bytes.length) fail();
+  const frames = [];
+  for (let i = 0; i < count; i++) {
+    const at = 8 + 32 * i;
+    const w = v.getUint16(at+8,true), h = v.getUint16(at+10,true);
+    const palette = v.getUint32(at+12,true), data = v.getUint32(at+16,true);
+    const size = v.getUint32(at+20,true), colors = v.getUint32(at+24,true);
+    if (w !== ZKBM_WIDTH || h !== ZKBM_HEIGHT || palette !== expected || colors < 1 || colors > 256 ||
+        data !== palette + colors * 2 || !size || size % 2 || data + size > bytes.length) fail();
+    let pixels = 0;
+    for (let p = data; p < data+size; p+=2) {
+      if (bytes[p] >= colors || !bytes[p+1]) fail();
+      pixels += bytes[p+1];
+      if (pixels > w*h) fail();
+    }
+    if (pixels !== w*h && !(legacy && pixels === w*h-1)) fail();
+    frames.push({ palette, data, size, colors, pixels });
+    expected = data+size;
+  }
+  if (expected !== bytes.length) fail();
+  return { count, delay, frames };
+}
+
 </script>
 
+<script id="daotransfer">
+// DAO image transfer only; no arbitrary writes, no firmware or RGB.
+function daoMd5(bytes) {
+  const size = Math.ceil((bytes.length + 9) / 64) * 64;
+  const data = new Uint8Array(size); data.set(bytes); data[bytes.length] = 128;
+  const v = new DataView(data.buffer);
+  v.setUint32(size - 8, (bytes.length * 8) >>> 0, true);
+  v.setUint32(size - 4, Math.floor(bytes.length / 536870912), true);
+  const k = Array.from({length:64}, (_,i) => Math.floor(Math.abs(Math.sin(i+1))*4294967296) | 0);
+  const s = [[7,12,17,22],[5,9,14,20],[4,11,16,23],[6,10,15,21]];
+  let a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476;
+  for(let o=0;o<size;o+=64) {
+    let a=a0,b=b0,c=c0,d=d0;
+    for(let i=0;i<64;i++){
+      const r=i>>4;
+      const f=r===0?(b&c)|(~b&d):r===1?(d&b)|(~d&c):r===2?b^c^d:c^(b|~d);
+      const g=r===0?i:r===1?(5*i+1)%16:r===2?(3*i+5)%16:(7*i)%16;
+      const n=(a+f+k[i]+v.getInt32(o+g*4,true))|0, sh=s[r][i%4];
+      [a,b,c,d]=[d,(b+((n<<sh)|(n>>>(32-sh))))|0,b,c];
+    }
+    a0=(a0+a)|0;b0=(b0+b)|0;c0=(c0+c)|0;d0=(d0+d)|0;
+  }
+  const out=new Uint8Array(16), w=new DataView(out.buffer);
+  [a0,b0,c0,d0].forEach((n,i)=>w.setInt32(i*4,n,true));return out;
+}
+const DAO_IMAGE_LIMIT = 700000; // conservative test limit, not the hardware limit
+function daoStart(size) {
+  if (!Number.isInteger(size)||size<1||size>DAO_IMAGE_LIMIT) throw new Error("Tamaño fuera del límite de prueba.");
+  const p=Uint8Array.of(1,8,0,0x68,0x10,0,0,0,0,0);
+  new DataView(p.buffer).setUint32(6,size); return p;
+}
+function daoBlock(bytes,index) {
+  const data=bytes.subarray(index*495,(index+1)*495);
+  if(!data.length||index<0||index>65535) throw new Error("Índice inválido.");
+  const p=new Uint8Array(data.length+5);p[0]=2;
+  const v=new DataView(p.buffer);v.setUint16(1,data.length+2);v.setUint16(3,index);
+  p.set(data,5);return p;
+}
+async function daoSend(characteristic, bytes, hash, { step, progress=()=>{}, signal, pause=ms=>new Promise(r=>setTimeout(r,ms)) }) {
+  if (hash.length!==16) throw new Error("MD5 inválido.");
+  const start=daoStart(bytes.length);
+  if (!(characteristic.properties?.writeWithoutResponse && characteristic.properties?.notify)) throw new Error("1011 no admite el transporte esperado.");
+  let pending=null;
+  const abort=()=>pending?.reject(new Error("Transferencia cancelada."));
+  const check=()=>{if(signal?.aborted) throw new Error("Transferencia cancelada.");};
+  const notify=e=>{
+    const v=e.target.value, a=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+    if(!pending||a[0]!==pending.op) return;
+    if(a[0]===0x86){
+      if(a.length!==18||a[1]!==16||!hash.every((b,i)=>b===a[i+2])) pending.reject(new Error("El MD5 leído no coincide."));
+      else pending.resolve();return;
+    }
+    const expected=a[0]===0x82?5:3;
+    if(a.length!==expected||a[1]!==expected-2) {pending.reject(new Error("Respuesta DAO incompleta."));return;}
+    if(a[2]!==0){pending.reject(new Error("DAO rechazó el comando: "+a[2]));return;}
+    if(a[0]===0x82){
+      const index=(a[3]<<8)|a[4];
+      if(index!==pending.index){pending.reject(new Error("ACK inesperado: "+index));return;}
+    }
+    pending.resolve();
+  };
+  const write=async p=>{check();await step(characteristic.writeValueWithoutResponse(p),10,"Escritura de imagen");check();};
+  const exchange=async(p,op,index=null)=>{
+    check();
+    let timer;
+    const ack=new Promise((resolve,reject)=>{pending={op,index,resolve,reject};timer=setTimeout(()=>reject(new Error("Sin confirmación DAO 0x"+op.toString(16))),10000);});
+    ack.catch(()=>{});
+    try {await write(p);await step(ack,11,"Confirmación DAO");}
+    finally {clearTimeout(timer);pending=null;}
+  };
+  characteristic.addEventListener("characteristicvaluechanged",notify);
+  signal?.addEventListener("abort",abort);
+  try {
+    check();await step(characteristic.startNotifications(),10,"Suscribir 1011");
+    progress("Preparando canal",0);
+    await write(Uint8Array.of(3,1,1));await pause(500);
+    await exchange(start,0x81);
+    const count=Math.ceil(bytes.length/495);
+    for(let i=0;i<count;i++){
+      await exchange(daoBlock(bytes,i),0x82,i);
+      progress("Bloques confirmados",Math.round((i+1)*100/count));
+    }
+    const last=new Uint8Array(18);last.set([5,16]);last.set(hash,2);
+    progress("Confirmando MD5",100);await exchange(last,0x85);
+    await pause(100);await write(Uint8Array.of(3,1,1));
+    // Read the resource identity back, as the official app does.
+    await pause(150);await exchange(Uint8Array.of(6,1,1),0x86);
+    progress("MD5 confirmado; comprueba la pantalla",100);
+  } finally {
+    signal?.removeEventListener("abort",abort);
+    characteristic.removeEventListener("characteristicvaluechanged",notify);
+    // No retry, reset or further writes after failure/cancellation.
+  }
+}
+
+</script>
 <script>
 "use strict";
-// Esta página nunca escribe características: solo lee y se suscribe a 4011.
+// Escrituras limitadas a la transferencia de recursos mediante 1011.
 const SERVICE = "252062ea-2354-4168-95f8-0a874ac0958e";
 const uuid = id => `0000${id}-0000-1000-8000-00805f9b34fb`;
 const PORTS = ["3011", "3012", "3013", "3014"];
@@ -345,6 +546,7 @@ let wanted = false;       // el usuario quiere estar conectado
 let ready = false;        // telemetría activa
 let device = null;
 let wake = () => {};      // interrumpe la espera entre reintentos
+let sendResource = null, transferAbort = null;
 let readRgb = null;       // disponible solo con la sesión activa
 let dropped = () => {};   // avisa a la sesión de que se cortó el enlace
 
@@ -437,6 +639,9 @@ function chart() {
 function clearLive() {
   ready = false;
   readRgb = null;
+  sendResource = null;
+  $("send-dao").disabled = true;
+  transferAbort?.abort();
   $("reread").disabled = true;
   ports = [null, null, null, null];
   for (const id of ["firmware", "resources", "rgb0", "rgb1"]) $(id).textContent = "—";
@@ -507,6 +712,12 @@ async function session(dev) {
     };
     await rgb();
     readRgb = () => exclusive(rgb);
+    sendResource = (bytes,hash,signal,progress) => exclusive(async () => {
+      if(!alive || !dev.gatt.connected) throw new Error("Conexión interrumpida");
+      const c = await find("1011");
+      await daoSend(c,bytes,hash,{step,signal,progress});
+    });
+    $("send-dao").disabled = !!transferAbort;
     $("reread").disabled = false;
     for (;;) {
       await Promise.race([sleep(10000), lost]);
@@ -602,6 +813,7 @@ function dropResult() {
   resultUrl = ""; resultFile = null;
 }
 $("gif").onchange = async () => {
+  $("zkbm-status").textContent = "";
   const file = $("gif").files[0];
   $("gif").value = "";
   if (!file) return;
@@ -638,12 +850,12 @@ function play(now) {
   $("screen").getContext("2d").putImageData($("crop").checked ? frames[i].fill : frames[i].fit, 0, 0);
   if (!play.waiting) { play.waiting = true; requestAnimationFrame(n => { play.waiting = false; play(n); }); }
 }
-$("crop").onchange = $("speed").onchange = dropResult;
+$("crop").onchange = $("speed").onchange = () => { dropResult(); $("zkbm-status").textContent = ""; };
 $("convert").onclick = async () => {
   const { name, frames } = clip, token = clipToken;
   const crop = $("crop").checked, speed = Number($("speed").value);
   dropResult();
-  const controls = [$("convert"), $("crop"), $("speed")];
+  const controls = [$("convert"), $("export-zkbm"), $("crop"), $("speed"), $("send-dao")];
   controls.forEach(c => { c.disabled = true; });
   try {
     const bytes = await encodeGif(frames.map(f => ({ rgba: (crop ? f.fill : f.fit).data, ms: f.ms / speed })), W, H, async n => {
@@ -660,8 +872,65 @@ $("convert").onclick = async () => {
     if (token === clipToken) $("gifinfo").textContent = e.message;
   }
   controls.forEach(c => { c.disabled = false; });
+  $("send-dao").disabled = !sendResource || !!transferAbort;
   $("convert").textContent = "Convertir a 320 × 172";
 };
+$("export-zkbm").onclick = async () => {
+  if (!clip) return;
+  const { name, frames } = clip, token = clipToken;
+  const crop = $("crop").checked, speed = Number($("speed").value);
+  const controls = [$("convert"), $("export-zkbm"), $("crop"), $("speed"), $("gif"), $("send-dao")];
+  controls.forEach(c => { c.disabled = true; });
+  const status = $("zkbm-status");
+  try {
+    const bytes = await encodeZkbm(frames.map(f => ({rgba: (crop ? f.fill : f.fit).data, ms: f.ms / speed})), async (n,total) => {
+      if (token !== clipToken) throw new Error("Exportación cancelada.");
+      status.textContent = `Preparando ZKBM: ${n}/${total}`;
+      await breathe();
+    });
+    if (token !== clipToken) return;
+    const info = inspectZkbm(bytes);
+    const file = new File([bytes], `${name}.gif.bin`, {type:"application/octet-stream"});
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url; link.download = file.name; document.body.append(link);
+    link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    status.textContent = `ZKBM generado: ${info.count} cuadros · ${info.delay} ms/cuadro · ${Math.ceil(file.size/1024)} KB. No enviado al cargador.`;
+  } catch(e) { status.textContent = e.message || String(e); }
+  finally { controls.forEach(c => { c.disabled = false; }); $("send-dao").disabled = !sendResource || !!transferAbort; }
+};
+$("send-dao").onclick = async () => {
+  if (!clip || !sendResource || transferAbort) return;
+  if (!confirm("La prueba puede reemplazar el protector actual. Desconecta las cargas y cierra la app oficial antes de enviar. ¿Continuar?")) return;
+  const send=sendResource, controller=new AbortController();
+  transferAbort=controller;
+  const controls=["gif","crop","speed","convert","export-zkbm","send-dao","reread"].map($);
+  controls.forEach(c=>c.disabled=true);
+  $("cancel-dao").hidden=false;
+  const status=$("zkbm-status");
+  const crop=$("crop").checked,speed=Number($("speed").value);
+  const frames=clip.frames.map(f=>({rgba:(crop?f.fill:f.fit).data,ms:f.ms/speed}));
+  const check=()=>{if(controller.signal.aborted) throw new Error("Transferencia cancelada.");};
+  try {
+    const bytes=await encodeZkbm(frames,async(n,total)=>{check();status.textContent="Preparando binario "+n+"/"+total;await breathe();});
+    inspectZkbm(bytes);daoStart(bytes.length);
+    const gif=await encodeGif(frames,W,H,async n=>{check();status.textContent="Preparando identidad GIF "+n+"/"+frames.length;await breathe();});
+    check();
+    await send(bytes,daoMd5(gif),controller.signal,(message,pct)=>{status.textContent=message+" · "+pct+" %";});
+    log("Transferencia de imagen: MD5 confirmado. Falta comprobar físicamente.");
+  } catch(e) {
+    status.textContent="Envío detenido: "+(e.message||e)+". No se reintentará automáticamente.";
+    log(status.textContent);
+  } finally {
+    transferAbort=null;
+    controls.forEach(c=>c.disabled=false);
+    $("send-dao").disabled=!sendResource;
+    $("reread").disabled=!readRgb;
+    $("cancel-dao").hidden=true;
+  }
+};
+$("cancel-dao").onclick=()=>transferAbort?.abort();
 $("share").onclick = async () => {
   try {
     if (navigator.canShare?.({ files: [resultFile] })) return await navigator.share({ files: [resultFile] });
@@ -693,3 +962,4 @@ chart();
 </script>
 </body>
 </html>
+
