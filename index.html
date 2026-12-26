@@ -54,6 +54,12 @@ input:focus-visible, select:focus-visible, .file:focus-within { outline: 2px sol
 #screen { height: auto; aspect-ratio: 320 / 172; border-radius: 10px; background: #000; }
 #result { width: 100%; border-radius: 10px; display: block; }
 #gallery { display:grid; gap:10px; }
+#presets { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.preset-card { min-width:0; display:grid; gap:5px; padding:8px; border:1px solid #424d5e; border-radius:12px; }
+.preset-card canvas { width:100%; height:auto; aspect-ratio:80/43; image-rendering:pixelated; border-radius:6px; background:#000; }
+.preset-card b { font-size:14px; }
+.preset-card p { font-size:12px; }
+.preset-card button { padding:6px; min-height:40px; font-size:14px; }
 .gallery-card { border:1px solid #424d5e; border-radius:13px; padding:12px; display:grid; gap:8px; }
 .gallery-card img { width:100%; aspect-ratio:320/172; object-fit:contain; background:#000; border-radius:8px; }
 .gallery-card b { overflow-wrap:anywhere; }
@@ -65,7 +71,7 @@ input[type=color] { width:70px; height:40px; border:0; background:transparent; }
 <body>
 <main>
   <header>
-    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · Studio v3</p></div>
+    <div><h1>DAO Studio</h1><p class="muted">DAO Charger 150W · Studio v3.1</p></div>
     <span class="status" id="phase" data-phase="off" role="status">Sin conexión</span>
   </header>
 
@@ -94,6 +100,8 @@ input[type=color] { width:70px; height:40px; border:0; background:transparent; }
 
   <section class="panel">
     <h2>Animaciones</h2>
+    <h2>Incluidas · listas para cargar</h2>
+    <div id="presets"></div>
     <label class="file"><span>Elegir imagen, GIF o video</span><input type="file" id="gif" accept="image/gif,image/png,image/jpeg,image/webp,video/*,.mov,.mp4"></label>
     <p class="muted" id="gifinfo" role="status">GIF hasta 15 MB y 120 cuadros; video hasta 50 MB. Procesamiento local.</p>
     <label class="muted" for="video-duration">Duración máxima de video (desde el inicio)</label><select id="video-duration"><option value="2">2 segundos</option><option value="4" selected>4 segundos</option><option value="6">6 segundos</option></select>
@@ -106,7 +114,7 @@ input[type=color] { width:70px; height:40px; border:0; background:transparent; }
       <button id="export-zkbm">Exportar archivo DAO (.gif.bin)</button>
       <label class="muted" for="ble-size">Tamaño de paquete Bluetooth · transferencia</label>
       <select id="ble-size"><option value="182" selected>182 bytes (prueba iPhone)</option><option value="20">20 bytes (máxima compatibilidad, lento)</option><option value="244">244 bytes (alternativa)</option><option value="500">500 bytes (captura Android original)</option></select>
-      <button id="send-dao" disabled>Enviar animación (experimental)</button>
+      <button id="send-dao" disabled>Enviar animación</button>
       <label class="muted" for="profile-name">Nombre para guardar</label><input id="profile-name" type="text" maxlength="80" placeholder="Mi animación"><label class="check"><input type="checkbox" id="save-rgb">Incluir los ajustes RGB seleccionados</label><button id="save-gallery">Guardar en galería</button>
       <p class="muted" id="zkbm-status" role="status"></p>
       <div id="output" hidden>
@@ -136,8 +144,8 @@ input[type=color] { width:70px; height:40px; border:0; background:transparent; }
     <select id="rgb-mode"><option value="steady">Normalmente encendido</option><option value="breathe">Respiración</option><option value="flow">Marquesina</option><option value="rainbow">Arcoíris</option></select>
     <label class="check"><input id="rgb-single" type="checkbox">Color único</label>
     <label class="check">Color <input type="color" id="rgb-color" value="#52ebc4"></label>
-    <button id="rgb-apply" disabled>Aplicar iluminación (experimental)</button>
-    <p class="muted" id="rgb-status" role="status">Comandos extraídos de la app oficial; falta probarlos físicamente.</p>
+    <button id="rgb-apply" disabled>Aplicar iluminación</button>
+    <p class="muted" id="rgb-status" role="status">Control RGB probado en el cargador del propietario.</p>
     <dl>
       <dt>2011</dt><dd id="rgb0">—</dd>
       <dt>2012</dt><dd id="rgb1">—</dd>
@@ -953,6 +961,118 @@ async function importFile(file) {
   finally{uiBusy=false;syncControls();}
 }
 $("gif").onchange=()=>{const file=$("gif").files[0];$("gif").value="";importFile(file);};
+// Original pixel-art loops, drawn at 80×43 then scaled without smoothing.
+const builtins=[
+  {name:"Neko nocturno",tag:"Pixel art · gato",draw:catScene},
+  {name:"Dragón de jade",tag:"Pixel art · fantasía",draw:dragonScene},
+  {name:"Koi lunar",tag:"Pixel art · zen",draw:koiScene},
+  {name:"Órbita 150",tag:"Pixel art · espacio",draw:spaceScene},
+  {name:"Midnight Run",tag:"Pixel art · neón",draw:carScene},
+  {name:"Tormenta blanca",tag:"Pixel art · energía",draw:stormScene}
+];
+const TAU=Math.PI*2;
+function scene(g,t){
+  const rect=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));};
+  const poly=(pts,c)=>{g.fillStyle=c;g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(Math.round(x),Math.round(y)):g.moveTo(Math.round(x),Math.round(y)));g.closePath();g.fill();};
+  const dot=(x,y,r,c)=>{g.fillStyle=c;g.beginPath();g.arc(Math.round(x),Math.round(y),r,0,TAU);g.fill();};
+  const line=(pts,c,w=1)=>{g.strokeStyle=c;g.lineWidth=w;g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(Math.round(x),Math.round(y)):g.moveTo(Math.round(x),Math.round(y)));g.stroke();};
+  const stars=(c="#7b91b8",n=24)=>{for(let i=0;i<n;i++){const x=(i*37+11)%80,y=(i*13+5)%31;rect(x,y,1,1,Math.sin(t+(i%7))>.65?"#edfbff":c);}};
+  return {rect,poly,dot,line,stars};
+}
+function catScene(g,t){
+ const {rect:r,poly:p,dot:d,stars}=scene(g,t);
+ r(0,0,80,43,"#11192e");stars("#526d89");
+ d(61,11,8,"#f5dca2");d(64,9,7,"#11192e");
+ for(let i=0;i<12;i++){let x=i*7,h=4+(i*11)%13;r(x,36-h,6,h,"#222d49");for(let j=0;j<h-3;j+=4)r(x+2,38-h+j,1,1,"#cc9c72");}
+ r(0,36,80,7,"#0a1020");r(0,36,80,1,"#516579");
+ const b=Math.sin(t*2)>.85?1:0, y=18+b;
+ // silhouette, ears, face, body and wagging tail
+ p([[28,34],[28,27],[30,23],[30,y],[35,y+4],[42,y+4],[47,y],[48,25],[46,30],[48,35]],"#060a11");
+ p([[30,y+2],[35,y+6],[42,y+6],[46,y+2],[46,26],[43,29],[33,29],[31,26]],"#e8a45c");
+ p([[32,29],[44,29],[47,35],[29,35]],"#d98647");r(34,30,9,4,"#f6c586");r(32,y+3,2,3,"#f3c5a1");r(44,y+3,2,3,"#f3c5a1");
+ const blink=Math.cos(t)>.96; r(34,25+b,2,blink?1:2,"#211a29");r(42,25+b,2,blink?1:2,"#211a29");r(38,27+b,2,1,"#9a514a");r(31,35,5,2,"#f5c18a");r(42,35,5,2,"#f5c18a");
+ p([[46,33],[52,32],[56,27+Math.sin(t)*3],[59,28+Math.sin(t)*3],[56,34],[50,36],[46,36]],"#d98647");
+ const hy=14+Math.sin(t)*2;p([[49,hy],[51,hy-2],[53,hy],[55,hy-2],[57,hy],[57,hy+2],[53,hy+6],[49,hy+2]],"#ef7695");
+}
+function dragonScene(g,t){
+ const {rect:r,poly:p,dot:d,line:l,stars}=scene(g,t);
+ r(0,0,80,43,"#071e27");stars("#42787c",16);d(60,11,8,"#d7f1ae");d(64,8,7,"#071e27");
+ p([[0,33],[12,16],[23,29],[34,14],[48,33],[61,22],[80,32],[80,43],[0,43]],"#16424a");
+ p([[0,38],[16,24],[30,37],[48,27],[63,36],[80,29],[80,43],[0,43]],"#255c59");
+ const pts=[];for(let i=0;i<=22;i++){let x=8+i*2,y=27+Math.sin(i*.39+t)*5;pts.push([x,y]);}
+ l(pts,"#0a2229",8);l(pts,"#329c73",6);l(pts,"#a5dc87",2);
+ for(let i=1;i<21;i+=2){let [x,y]=pts[i];p([[x-2,y-2],[x,y-6],[x+2,y-2]],"#ecd180");}
+ const [x,y]=pts[22];p([[x-5,y-5],[x+2,y-7],[x+10,y-4],[x+13,y],[x+10,y+4],[x+2,y+3],[x-5,y+1]],"#6fc88e");
+ p([[x-1,y-6],[x-4,y-11],[x+1,y-9],[x+4,y-6],[x+7,y-10],[x+6,y-5]],"#f2d68e");r(x+5,y-3,2,2,"#132830");r(x+10,y,2,1,"#173c37");
+ l([[x+9,y+2],[x+17,y+5],[x+20,y+2+Math.sin(t)*2]],"#dfdbac");l([[x-1,y+3],[x+5,y+8],[x+10,y+9]],"#e8efb8");
+}
+function koiScene(g,t){
+ const {rect:r,poly:p,dot:d,line:l}=scene(g,t);r(0,0,80,43,"#08222d");
+ for(let i=0;i<6;i++){const x=(i*19+7)%80,y=(i*11+7)%43,shift=Math.sin(t+i)*3;l([[x-5+shift,y],[x+5+shift,y]],"#174354");l([[x-2+shift,y+2],[x+7+shift,y+2]],"#23505f");}
+ function fish(a,body,patch){
+  let x=40+23*Math.cos(a),y=21+12*Math.sin(a);g.save();g.translate(Math.round(x),Math.round(y));g.rotate(Math.atan2(12*Math.cos(a),-23*Math.sin(a)));
+  p([[-8,0],[-13,-5],[-12,0],[-13,5],[-8,1]],patch);p([[-10,0],[-5,-4],[4,-5],[10,-2],[11,1],[6,4],[-3,4]],body);
+  p([[-4,-3],[1,-5],[4,-2],[0,1],[-5,0]],patch);p([[5,0],[9,-2],[8,3],[5,4]],patch);p([[-2,3],[-5,7],[3,5]],body);r(8,-1,1,1,"#111d27");g.restore();
+ }
+ fish(t,"#ffe8cd","#e86e4f");fish(t+Math.PI,"#e0e9f1","#598eb9");
+ for(const [x,y] of [[8,9],[69,35],[67,7]]){d(x,y,5,"#2d695b");p([[x,y],[x+5,y-3],[x+5,y+3]],"#08222d");d(x-2,y-1,2,"#ed9db4");}
+}
+function spaceScene(g,t){
+ const {rect:r,poly:p,dot:d,line:l,stars}=scene(g,t);r(0,0,80,43,"#090d25");stars("#626ca2",32);
+ d(40,21,13,"#454a92");d(38,19,11,"#6d77c7");p([[28,12],[35,9],[40,14],[38,20],[30,21]],"#9da9e9");p([[34,32],[42,26],[51,26],[48,32]],"#2c326e");
+ l([[8,27],[22,34],[42,35],[65,25],[72,18],[58,13]],"#b9a0ef");l([[8,28],[22,35],[42,36],[65,26]],"#5d70b8");
+ let x=40+30*Math.cos(t),y=21+15*Math.sin(t);p([[x-6,y],[x-2,y-3],[x+5,y-2],[x+8,y],[x+3,y+2],[x-3,y+2]],"#f0e9e7");r(x+1,y-2,3,2,"#6ee6ed");p([[x-5,y-1],[x-11-(Math.sin(t*3)>0?3:0),y],[x-5,y+1]],"#ff955e");
+}
+function carScene(g,t){
+ const {rect:r,poly:p,dot:d,line:l,stars}=scene(g,t);r(0,0,80,43,"#180e2a");stars("#66557c",15);
+ d(40,15,12,"#e98170");for(let y=19;y<31;y+=3)r(26,y,28,1,"#180e2a");
+ for(let i=0;i<13;i++){let x=i*7,h=4+(i*7)%15;r(x,28-h,6,h,"#291637");for(let j=0;j<h-3;j+=3)r(x+2,29-h+j,1,1,"#985484");}
+ p([[0,43],[30,27],[50,27],[80,43]],"#0a1020");l([[0,42],[30,27]],"#e95692");l([[79,42],[50,27]],"#e95692");
+ for(let i=0;i<7;i++){let z=((i+t/TAU)%7)/7,y=28+15*z*z;if(i%2===0)l([[40,y],[40,y+1+z*2]],"#55cce0");}
+ let y=31+(Math.sin(t*2)>0?1:0);p([[20,y+4],[23,y],[31,y-3],[48,y-3],[57,y],[60,y+4],[58,y+7],[22,y+7]],"#161d38");
+ p([[28,y],[34,y-5],[47,y-5],[53,y]],"#4c739b");p([[33,y-4],[39,y-4],[38,y],[29,y]],"#91d2e5");r(23,y+2,12,2,"#ff406f");r(45,y+2,12,2,"#ff406f");r(34,y+4,12,1,"#9c748e");r(24,y+6,5,2,"#0a0e13");r(51,y+6,5,2,"#0a0e13");
+}
+function stormScene(g,t){
+ const {rect:r,poly:p,dot:d,line:l,stars}=scene(g,t);r(0,0,80,43,"#14102b");stars("#7f779d",20);
+ d(40,21,18,"#2b2550");d(40,21,15,"#54466e");
+ for(let i=0;i<10;i++){let a=t+i*TAU/10,x=40+25*Math.cos(a),y=21+14*Math.sin(a);d(x,y,4,"#aca7dc");d(x+1,y-1,3,"#ece8ff");}
+ let y=15+Math.sin(t)*2;
+ p([[30,y+8],[36,y+4],[44,y+4],[50,y+8],[47,y+13],[44,y+12],[48,y+21],[41,y+23],[39,y+16],[36,y+23],[29,y+21],[34,y+12],[29,y+13],[25,y+10]],"#e7e5f4");
+ p([[34,y+16],[45,y+16],[46,y+18],[33,y+18]],"#9b76d2");d(40,y,6,"#f7cfac");
+ p([[34,y+1],[32,y-4],[35,y-3],[34,y-8],[39,y-5],[42,y-10],[44,y-5],[48,y-6],[47,y-2],[45,y+1]],"#f7f5ff");
+ r(36,y,2,1,"#3f2748");r(42,y,2,1,"#3f2748");p([[37,y+2],[43,y+2],[41,y+4],[39,y+4]],"#9e4d64");
+ for(let i=0;i<4;i++){let a=t+i*TAU/4,x=40+33*Math.cos(a),z=21+17*Math.sin(a);l([[x-2,z-4],[x+1,z-1],[x-1,z],[x+2,z+4]],"#eac7ff");}
+}
+function presetCanvas(preset,frame){
+ const c=document.createElement("canvas");c.width=80;c.height=43;preset.draw(c.getContext("2d"),frame*TAU/32);return c;
+}
+function loadPreset(preset){
+ if(uiBusy||transferAbort||rotation)return;
+ ++clipToken;dropResult();$("zkbm-status").textContent="";
+ const c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d",{willReadFrequently:true});
+ const frames=Array.from({length:32},(_,i)=>{g.imageSmoothingEnabled=false;g.drawImage(presetCanvas(preset,i),0,0,W,H);const data=g.getImageData(0,0,W,H);return {ms:125,fit:data,fill:data};});
+ clip={name:preset.name,frames,started:performance.now()};
+ $("profile-name").value=preset.name;$("save-rgb").checked=false;$("speed").value="1";$("crop").checked=false;
+ $("gifinfo").textContent=preset.name+" · 320 × 172 · 32 cuadros · 4 s en bucle";
+ $("editor").hidden=false;requestAnimationFrame(play);syncControls();$("editor").scrollIntoView({block:"start",behavior:"auto"});
+}
+function renderPresets(){
+ const cards=[];
+ for(const preset of builtins){
+  const card=document.createElement("article");card.className="preset-card";
+  const canvas=presetCanvas(preset,0);canvas.setAttribute("role","img");canvas.setAttribute("aria-label","Vista previa de "+preset.name);
+  const title=document.createElement("b");title.textContent=preset.name;
+  const tag=document.createElement("p");tag.className="muted";tag.textContent=preset.tag;
+  const button=document.createElement("button");button.textContent="Elegir";button.setAttribute("aria-label","Elegir "+preset.name);button.onclick=()=>loadPreset(preset);
+  card.append(canvas,title,tag,button);$("presets").append(card);cards.push({canvas,preset});
+ }
+ if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)setInterval(()=>{
+  if(document.visibilityState!=="visible"||uiBusy||transferAbort||rotation)return;
+  const frame=Math.floor(performance.now()/125)%32;
+  for(const {canvas,preset} of cards){const b=canvas.getBoundingClientRect();if(b.bottom>=0&&b.top<=window.innerHeight)preset.draw(canvas.getContext("2d"),frame*TAU/32);}
+ },125);
+}
+
 function play(now) {
   if (!clip) return;
   const { frames } = clip, speed = Number($("speed").value);
@@ -1039,7 +1159,7 @@ function syncControls(){
   $("rotation-stop").disabled=!rotation;
   $("rotation-min").disabled=busy;
   $("cancel-dao").hidden=!transferAbort;
-  for(const el of $("gallery").querySelectorAll("button,input"))el.disabled=busy|| (el.dataset.send==="true"&&!sendResource);
+  for(const el of [...$("gallery").querySelectorAll("button,input"),...$("presets").querySelectorAll("button")])el.disabled=busy|| (el.dataset.send==="true"&&!sendResource);
 }
 for(const id of ["rgb-power","rgb-mode","rgb-single"])$(id).onchange=syncControls;
 $("rgb-apply").onclick=async()=>{
@@ -1195,6 +1315,7 @@ if (!navigator.bluetooth) {
 }
 render();
 chart();
+renderPresets();
 refreshGallery();
 syncControls();
 </script>
